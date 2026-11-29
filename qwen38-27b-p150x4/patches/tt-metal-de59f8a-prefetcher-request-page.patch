@@ -1,0 +1,24 @@
+diff -ru a/tt_metal/impl/buffers/tensor_prefetcher_manager.hpp b/tt_metal/impl/buffers/tensor_prefetcher_manager.hpp
+--- a/tt_metal/impl/buffers/tensor_prefetcher_manager.hpp
++++ b/tt_metal/impl/buffers/tensor_prefetcher_manager.hpp
+@@ -124,7 +124,7 @@
+     // Scaled inversely with kRequestPageBytes (128 × 128 B == the previous 16 × 1024 B) so
+     // shrinking the page to one-matmul granularity keeps the per-socket DRISC L1 FIFO at the
+     // same footprint while allowing 8× more small in-flight requests.
+-    static constexpr uint32_t kSocketFifoPages = 128;
++    static constexpr uint32_t kSocketFifoPages = 16;  // tp4mk experiment (image: 128)
+ 
+     struct Request {
+         // One logical socket page. For PREFETCH this is either one shared page or one page
+diff -ru a/tt_metal/impl/buffers/tensor_prefetcher_request.hpp b/tt_metal/impl/buffers/tensor_prefetcher_request.hpp
+--- a/tt_metal/impl/buffers/tensor_prefetcher_request.hpp
++++ b/tt_metal/impl/buffers/tensor_prefetcher_request.hpp
+@@ -70,7 +70,7 @@
+ // tensor needs header + one layout + one entry = 72 B, so 128 B holds one comfortably with
+ // room for a few entries that share a layout. The per-socket L1 FIFO is held constant by
+ // scaling kSocketFifoPages inversely (see tensor_prefetcher_manager.hpp).
+-inline constexpr uint32_t kRequestPageBytes = 128;
++inline constexpr uint32_t kRequestPageBytes = 1024;  // tp4mk experiment (image: 128)
+ 
+ // Number of per-DRAM-core CQ signal slots (one uint32 counter per command queue).
+ // WaitForCqOnTensorPrefetcher writes an incrementing value into slot[cq_id] via

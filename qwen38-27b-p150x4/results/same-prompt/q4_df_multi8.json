@@ -1,0 +1,302 @@
+[
+ {
+  "streams": [
+   {
+    "t0": 1795796446.3071556,
+    "ttft": 0.1145,
+    "n": 512,
+    "t_first": 1795796446.4216077,
+    "t_last": 1795796451.1024556,
+    "tps": 109.17,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796446.3074293,
+    "ttft": 0.4361,
+    "n": 486,
+    "t_first": 1795796446.7435265,
+    "t_last": 1795796451.4324157,
+    "tps": 103.44,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   },
+   {
+    "t0": 1795796446.3076563,
+    "ttft": 0.319,
+    "n": 472,
+    "t_first": 1795796446.6266649,
+    "t_last": 1795796450.1798458,
+    "tps": 132.56,
+    "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+   },
+   {
+    "t0": 1795796446.3078718,
+    "ttft": 0.5461,
+    "n": 512,
+    "t_first": 1795796446.8540218,
+    "t_last": 1795796451.1446023,
+    "tps": 119.1,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796446.3081048,
+    "ttft": 0.6558,
+    "n": 486,
+    "t_first": 1795796446.9639466,
+    "t_last": 1795796451.4328043,
+    "tps": 108.53,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   },
+   {
+    "t0": 1795796446.3082943,
+    "ttft": 0.7647,
+    "n": 472,
+    "t_first": 1795796447.0729995,
+    "t_last": 1795796450.1809375,
+    "tps": 151.55,
+    "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+   },
+   {
+    "t0": 1795796446.3085325,
+    "ttft": 0.873,
+    "n": 512,
+    "t_first": 1795796447.181488,
+    "t_last": 1795796451.1454275,
+    "tps": 128.91,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796446.3088186,
+    "ttft": 0.981,
+    "n": 486,
+    "t_first": 1795796447.2898374,
+    "t_last": 1795796451.4332194,
+    "tps": 117.05,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   }
+  ],
+  "total_tokens": 3938,
+  "aggregate": 768.2,
+  "steady": 1066.0,
+  "per_stream": [
+   109.17,
+   103.44,
+   132.56,
+   119.1,
+   108.53,
+   151.55,
+   128.91,
+   117.05
+  ],
+  "ttft": [
+   0.1145,
+   0.4361,
+   0.319,
+   0.5461,
+   0.6558,
+   0.7647,
+   0.873,
+   0.981
+  ],
+  "all_live_s": 2.89
+ },
+ {
+  "streams": [
+   {
+    "t0": 1795796451.4338706,
+    "ttft": 0.2201,
+    "n": 512,
+    "t_first": 1795796451.6539702,
+    "t_last": 1795796456.2163754,
+    "tps": 112.0,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796451.4340632,
+    "ttft": 0.1093,
+    "n": 486,
+    "t_first": 1795796451.5433178,
+    "t_last": 1795796456.504997,
+    "tps": 97.75,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   },
+   {
+    "t0": 1795796451.434256,
+    "ttft": 0.4206,
+    "n": 472,
+    "t_first": 1795796451.85484,
+    "t_last": 1795796455.2940328,
+    "tps": 136.95,
+    "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+   },
+   {
+    "t0": 1795796451.4344406,
+    "ttft": 0.5306,
+    "n": 512,
+    "t_first": 1795796451.96509,
+    "t_last": 1795796456.2588375,
+    "tps": 119.01,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796451.434681,
+    "ttft": 0.6407,
+    "n": 486,
+    "t_first": 1795796452.0753818,
+    "t_last": 1795796456.5461323,
+    "tps": 108.48,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   },
+   {
+    "t0": 1795796451.434892,
+    "ttft": 0.751,
+    "n": 472,
+    "t_first": 1795796452.1858845,
+    "t_last": 1795796455.295089,
+    "tps": 151.49,
+    "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+   },
+   {
+    "t0": 1795796451.435105,
+    "ttft": 0.8601,
+    "n": 512,
+    "t_first": 1795796452.2952528,
+    "t_last": 1795796456.2595613,
+    "tps": 128.9,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796451.4353104,
+    "ttft": 0.97,
+    "n": 486,
+    "t_first": 1795796452.4052644,
+    "t_last": 1795796456.5465045,
+    "tps": 117.11,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   }
+  ],
+  "total_tokens": 3938,
+  "aggregate": 770.2,
+  "steady": 1064.3,
+  "per_stream": [
+   112.0,
+   97.75,
+   136.95,
+   119.01,
+   108.48,
+   151.49,
+   128.9,
+   117.11
+  ],
+  "ttft": [
+   0.2201,
+   0.1093,
+   0.4206,
+   0.5306,
+   0.6407,
+   0.751,
+   0.8601,
+   0.97
+  ],
+  "all_live_s": 2.889
+ },
+ {
+  "streams": [
+   {
+    "t0": 1795796456.5471563,
+    "ttft": 0.1077,
+    "n": 512,
+    "t_first": 1795796456.6548688,
+    "t_last": 1795796461.3668206,
+    "tps": 108.45,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796456.5473337,
+    "ttft": 0.225,
+    "n": 486,
+    "t_first": 1795796456.77232,
+    "t_last": 1795796461.655488,
+    "tps": 99.32,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   },
+   {
+    "t0": 1795796456.5475256,
+    "ttft": 0.4287,
+    "n": 472,
+    "t_first": 1795796456.9762404,
+    "t_last": 1795796460.4437542,
+    "tps": 135.83,
+    "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+   },
+   {
+    "t0": 1795796456.547765,
+    "ttft": 0.5376,
+    "n": 512,
+    "t_first": 1795796457.0853438,
+    "t_last": 1795796461.409004,
+    "tps": 118.19,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796456.5479598,
+    "ttft": 0.6553,
+    "n": 486,
+    "t_first": 1795796457.203225,
+    "t_last": 1795796461.6965601,
+    "tps": 107.94,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   },
+   {
+    "t0": 1795796456.548199,
+    "ttft": 0.7711,
+    "n": 472,
+    "t_first": 1795796457.3193245,
+    "t_last": 1795796460.4447284,
+    "tps": 150.7,
+    "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+   },
+   {
+    "t0": 1795796456.5485108,
+    "ttft": 0.8868,
+    "n": 512,
+    "t_first": 1795796457.4353216,
+    "t_last": 1795796461.409476,
+    "tps": 128.58,
+    "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If no timezone information is present, returns a naive datetime.\n    If timezone information is present, returns an aware datetime.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for fromisoformat compatibility\n    # Python 3.7+ fromisoformat doesn't handle 'Z' directly\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-01-15\")\n        assert result.year == 2023\n        assert result.month == 1\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is"
+   },
+   {
+    "t0": 1795796456.5487075,
+    "ttft": 1.0026,
+    "n": 486,
+    "t_first": 1795796457.5512693,
+    "t_last": 1795796461.6969953,
+    "tps": 116.99,
+    "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it's moved to the end (most recently used) and its value is returned. If not, `None` is returned.\n- **`put`**: If the key already exists, it's updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the OrderedDict) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** average time: dictionary lookups/insertions/deletions are O(1), and `move_to_end`/`popitem` on `OrderedDict` are also O(1)."
+   }
+  ],
+  "total_tokens": 3938,
+  "aggregate": 764.7,
+  "steady": 1063.0,
+  "per_stream": [
+   108.45,
+   99.32,
+   135.83,
+   118.19,
+   107.94,
+   150.7,
+   128.58,
+   116.99
+  ],
+  "ttft": [
+   0.1077,
+   0.225,
+   0.4287,
+   0.5376,
+   0.6553,
+   0.7711,
+   0.8868,
+   1.0026
+  ],
+  "all_live_s": 2.892
+ }
+]

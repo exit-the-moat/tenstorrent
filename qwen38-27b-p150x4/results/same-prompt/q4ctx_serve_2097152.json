@@ -1,0 +1,46 @@
+{
+ "code0": [
+  {
+   "t0": 1795804478.7034137,
+   "ttft": 0.1135,
+   "n": 128,
+   "t_first": 1795804478.8168952,
+   "t_last": 1795804479.3325684,
+   "tps": 246.28,
+   "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n   "
+  }
+ ],
+ "code1": [
+  {
+   "t0": 1795804479.3328505,
+   "ttft": 0.1121,
+   "n": 128,
+   "t_first": 1795804479.4449396,
+   "t_last": 1795804479.9999125,
+   "tps": 228.84,
+   "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently"
+  }
+ ],
+ "code2": [
+  {
+   "t0": 1795804480.000189,
+   "ttft": 0.1124,
+   "n": 128,
+   "t_first": 1795804480.1126142,
+   "t_last": 1795804480.60561,
+   "tps": 257.61,
+   "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head !="
+  }
+ ],
+ "sky": [
+  {
+   "t0": 1795804480.6059203,
+   "ttft": 0.1127,
+   "n": 38,
+   "t_first": 1795804480.7186658,
+   "t_last": 1795804481.0917313,
+   "tps": 99.18,
+   "text": "The sky appears blue because molecules in the atmosphere scatter shorter, higher-energy wavelengths of sunlight (like blue and violet) more effectively than longer wavelengths, a phenomenon known as Rayleigh scattering."
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+# tp4: the stock P150_X4 layout (2x2 mesh = a 4-cycle, which is our ring 0-3-1-2-0) with 2 channels per hop
+# (the stock file asks for 4 RELAXED; three of our hops are single cables = 2 channels).
+mesh_descriptors {
+  name: "M0"
+  arch: BLACKHOLE
+  device_topology { dims: [ 2, 2 ] }
+  host_topology   { dims: [ 1, 1 ] }
+  channels { count: 2 policy: RELAXED }
+}
+top_level_instance { mesh { mesh_descriptor: "M0" mesh_id: 0 } }

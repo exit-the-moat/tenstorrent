@@ -21,3 +21,7 @@ wan22-a14b-p150x2/work/
 wan22-a14b-p150x2/out/
 ltx25-p150x2/work/
 ltx25-p150x2/out/
+# Episode 5 packages: library build, kernel caches, logs, run outputs
+qwen38-27b-p150x4/work/
+qwen38-27b-p150x4/runs/
+inkling2-mini-p150x1-4/out/

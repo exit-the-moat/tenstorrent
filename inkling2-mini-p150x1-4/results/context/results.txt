@@ -1,0 +1,421 @@
+=== bbblk1.log
+2026-11-28 15:27:04 START io_err=0
+BB slots 4096 pos None: blocked vs torch max err 0.104 masks True; bitwise vs one-shot True
+BB slots 4096 pos 1000: blocked vs torch max err 0.104 masks True; bitwise vs one-shot True
+BB slots 4096 pos 2125: blocked vs torch max err 0.104 masks True; bitwise vs one-shot True
+BB slots 4096 pos 4056: blocked vs torch max err 0.104 masks True; bitwise vs one-shot True
+BB slots 163840 pos None: blocked vs torch max err 0.118 masks True; bitwise vs one-shot True
+BB slots 163840 pos 1000: blocked vs torch max err 0.118 masks True; bitwise vs one-shot True
+BB slots 163840 pos 81997: blocked vs torch max err 0.118 masks True; bitwise vs one-shot True
+BB slots 163840 pos 163800: blocked vs torch max err 0.118 masks True; bitwise vs one-shot True
+BB slots 262144 pos None: blocked vs torch max err 0.12 masks True; bitwise vs one-shot True
+BB slots 262144 pos 1000: blocked vs torch max err 0.12 masks True; bitwise vs one-shot True
+BB slots 262144 pos 131149: blocked vs torch max err 0.12 masks True; bitwise vs one-shot True
+BB slots 262144 pos 262104: blocked vs torch max err 0.12 masks True; bitwise vs one-shot True
+BB slots 1048576 pos None: blocked vs torch max err 0.0883 masks True
+BB slots 1048576 pos 1000: blocked vs torch max err 0.0883 masks True
+BB slots 1048576 pos 524365: blocked vs torch max err 0.0883 masks True
+BB slots 1048576 pos 1048536: blocked vs torch max err 0.0883 masks True
+BB TIME maxper 1000000000 163840 pos 1100: 8.4 us
+BB TIME maxper 0 163840 pos 1100: 8.7 us
+BBBLK_DONE bad 16
+2026-11-28 15:27:34 DONE io_err=0
+=== gidx2.log
+2026-11-28 15:39:10 START io_err=0
+GIDX L 4096 pos 0 maxper 1000000000: bitwise True
+GIDX L 4096 pos 0 maxper 0: bitwise True
+GIDX L 4096 pos 31 maxper 1000000000: bitwise True
+GIDX L 4096 pos 31 maxper 0: bitwise True
+GIDX L 4096 pos 1000 maxper 1000000000: bitwise True
+GIDX L 4096 pos 1000 maxper 0: bitwise True
+GIDX L 4096 pos 1023 maxper 1000000000: bitwise True
+GIDX L 4096 pos 1023 maxper 0: bitwise True
+GIDX L 4096 pos 1024 maxper 1000000000: bitwise True
+GIDX L 4096 pos 1024 maxper 0: bitwise True
+GIDX L 4096 pos 2055 maxper 1000000000: bitwise True
+GIDX L 4096 pos 2055 maxper 0: bitwise True
+GIDX L 4096 pos 4063 maxper 1000000000: bitwise True
+GIDX L 4096 pos 4063 maxper 0: bitwise True
+GIDX L 163840 pos 0 maxper 1000000000: bitwise True
+GIDX L 163840 pos 0 maxper 0: bitwise True
+GIDX L 163840 pos 31 maxper 1000000000: bitwise True
+GIDX L 163840 pos 31 maxper 0: bitwise True
+GIDX L 163840 pos 1000 maxper 1000000000: bitwise True
+GIDX L 163840 pos 1000 maxper 0: bitwise True
+GIDX L 163840 pos 1023 maxper 1000000000: bitwise True
+GIDX L 163840 pos 1023 maxper 0: bitwise True
+GIDX L 163840 pos 1024 maxper 1000000000: bitwise True
+GIDX L 163840 pos 1024 maxper 0: bitwise True
+GIDX L 163840 pos 5000 maxper 1000000000: bitwise True
+GIDX L 163840 pos 5000 maxper 0: bitwise True
+GIDX L 163840 pos 81927 maxper 1000000000: bitwise True
+GIDX L 163840 pos 81927 maxper 0: bitwise True
+GIDX L 163840 pos 163807 maxper 1000000000: bitwise True
+GIDX L 163840 pos 163807 maxper 0: bitwise True
+GIDX L 262144 pos 0 maxper 1000000000: bitwise True
+GIDX L 262144 pos 0 maxper 0: bitwise True
+GIDX L 262144 pos 31 maxper 1000000000: bitwise True
+GIDX L 262144 pos 31 maxper 0: bitwise True
+GIDX L 262144 pos 1000 maxper 1000000000: bitwise True
+GIDX L 262144 pos 1000 maxper 0: bitwise True
+GIDX L 262144 pos 1023 maxper 1000000000: bitwise True
+GIDX L 262144 pos 1023 maxper 0: bitwise True
+GIDX L 262144 pos 1024 maxper 1000000000: bitwise True
+GIDX L 262144 pos 1024 maxper 0: bitwise True
+GIDX L 262144 pos 5000 maxper 1000000000: bitwise True
+GIDX L 262144 pos 5000 maxper 0: bitwise True
+GIDX L 262144 pos 131079 maxper 1000000000: bitwise True
+GIDX L 262144 pos 131079 maxper 0: bitwise True
+GIDX L 262144 pos 262111 maxper 1000000000: bitwise True
+GIDX L 262144 pos 262111 maxper 0: bitwise True
+GIDX L 1048576 pos 0 maxper 0: bitwise True
+GIDX L 1048576 pos 31 maxper 0: bitwise True
+GIDX L 1048576 pos 1000 maxper 0: bitwise True
+GIDX L 1048576 pos 1023 maxper 0: bitwise True
+GIDX L 1048576 pos 1024 maxper 0: bitwise True
+GIDX L 1048576 pos 5000 maxper 0: bitwise True
+GIDX L 1048576 pos 524295 maxper 0: bitwise True
+GIDX L 1048576 pos 1048543 maxper 0: bitwise True
+GIDX_DONE bad 0
+2026-11-28 15:39:25 DONE io_err=0
+=== gidx3.log
+2026-11-28 16:39:18 START io_err=0
+GIDX L 4096 pos 0 maxper 1000000000: bitwise True
+GIDX L 4096 pos 0 maxper 0: bitwise True
+GIDX L 4096 pos 31 maxper 1000000000: bitwise True
+GIDX L 4096 pos 31 maxper 0: bitwise True
+GIDX L 4096 pos 1000 maxper 1000000000: bitwise True
+GIDX L 4096 pos 1000 maxper 0: bitwise True
+GIDX L 4096 pos 1023 maxper 1000000000: bitwise True
+GIDX L 4096 pos 1023 maxper 0: bitwise True
+GIDX L 4096 pos 1024 maxper 1000000000: bitwise True
+GIDX L 4096 pos 1024 maxper 0: bitwise True
+GIDX L 4096 pos 2055 maxper 1000000000: bitwise True
+GIDX L 4096 pos 2055 maxper 0: bitwise True
+GIDX L 4096 pos 4063 maxper 1000000000: bitwise True
+GIDX L 4096 pos 4063 maxper 0: bitwise True
+GIDX L 163840 pos 0 maxper 1000000000: bitwise True
+GIDX L 163840 pos 0 maxper 0: bitwise True
+GIDX L 163840 pos 31 maxper 1000000000: bitwise True
+GIDX L 163840 pos 31 maxper 0: bitwise True
+GIDX L 163840 pos 1000 maxper 1000000000: bitwise True
+GIDX L 163840 pos 1000 maxper 0: bitwise True
+GIDX L 163840 pos 1023 maxper 1000000000: bitwise True
+GIDX L 163840 pos 1023 maxper 0: bitwise True
+GIDX L 163840 pos 1024 maxper 1000000000: bitwise True
+GIDX L 163840 pos 1024 maxper 0: bitwise True
+GIDX L 163840 pos 5000 maxper 1000000000: bitwise True
+GIDX L 163840 pos 5000 maxper 0: bitwise True
+GIDX L 163840 pos 81927 maxper 1000000000: bitwise True
+GIDX L 163840 pos 81927 maxper 0: bitwise True
+GIDX L 163840 pos 163807 maxper 1000000000: bitwise True
+GIDX L 163840 pos 163807 maxper 0: bitwise True
+GIDX L 262144 pos 0 maxper 1000000000: bitwise True
+GIDX L 262144 pos 0 maxper 0: bitwise True
+GIDX L 262144 pos 31 maxper 1000000000: bitwise True
+GIDX L 262144 pos 31 maxper 0: bitwise True
+GIDX L 262144 pos 1000 maxper 1000000000: bitwise True
+GIDX L 262144 pos 1000 maxper 0: bitwise True
+GIDX L 262144 pos 1023 maxper 1000000000: bitwise True
+GIDX L 262144 pos 1023 maxper 0: bitwise True
+GIDX L 262144 pos 1024 maxper 1000000000: bitwise True
+GIDX L 262144 pos 1024 maxper 0: bitwise True
+GIDX L 262144 pos 5000 maxper 1000000000: bitwise True
+GIDX L 262144 pos 5000 maxper 0: bitwise True
+GIDX L 262144 pos 131079 maxper 1000000000: bitwise True
+GIDX L 262144 pos 131079 maxper 0: bitwise True
+GIDX L 262144 pos 262111 maxper 1000000000: bitwise True
+GIDX L 262144 pos 262111 maxper 0: bitwise True
+GIDX L 1048576 pos 0 maxper 0: bitwise True
+GIDX L 1048576 pos 31 maxper 0: bitwise True
+GIDX L 1048576 pos 1000 maxper 0: bitwise True
+GIDX L 1048576 pos 1023 maxper 0: bitwise True
+GIDX L 1048576 pos 1024 maxper 0: bitwise True
+GIDX L 1048576 pos 5000 maxper 0: bitwise True
+GIDX L 1048576 pos 524295 maxper 0: bitwise True
+GIDX L 1048576 pos 1048543 maxper 0: bitwise True
+GIDX_DONE bad 0
+2026-11-28 16:39:48 DONE io_err=0
+=== bt1.log
+2026-11-28 16:37:23 START io_err=0
+BT L 163840 pos 1100: 9 us per call
+BT L 163840 pos 40960: 494 us per call
+BT L 163840 pos 81920: 992 us per call
+BT L 163840 pos 163800: 1989 us per call
+BT L 262144 pos 1100: 9 us per call
+BT L 262144 pos 65536: 800 us per call
+BT L 262144 pos 131072: 1561 us per call
+BT L 262144 pos 262104: 3133 us per call
+BT L 1048576 pos 1100: 8 us per call
+BT L 1048576 pos 262144: 3110 us per call
+BT L 1048576 pos 524288: 6138 us per call
+BT L 1048576 pos 1048536: 12223 us per call
+BT_DONE
+2026-11-28 16:37:38 DONE io_err=0
+=== bt2.log
+2026-11-28 16:39:48 START io_err=0
+BT L 163840 pos 1100: 8 us per call
+BT L 163840 pos 40960: 13 us per call
+BT L 163840 pos 81920: 20 us per call
+BT L 163840 pos 163800: 36 us per call
+BT L 262144 pos 1100: 8 us per call
+BT L 262144 pos 65536: 17 us per call
+BT L 262144 pos 131072: 30 us per call
+BT L 262144 pos 262104: 56 us per call
+BT L 1048576 pos 1100: 9 us per call
+BT L 1048576 pos 262144: 56 us per call
+BT L 1048576 pos 524288: 112 us per call
+BT L 1048576 pos 1048536: 223 us per call
+BT_DONE
+2026-11-28 16:40:03 DONE io_err=0
+=== a_old163k.log
+2026-11-28 15:31:30 START io_err=0
+CB a_old163k tree /w (tree 041e868) INK_L=163840 scheme 1c: model up + decode captured in 87.2 s
+CB a_old163k warm-up 1024 done
+CB a_old163k context 1024: TTFT 0.64 s (1608 tok/s prefill), decode 52.60 tok/s (19.01 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+CB a_old163k context 8192: TTFT 23.67 s (346 tok/s prefill), decode 49.15 tok/s (20.35 ms) at 8264 tokens, hash 806cc200 first [157, 236, 103, 157, 236, 103]
+CBJSON [{"tag": "a_old163k", "scheme": "1c", "ink_l": 163840, "n_prompt": 1024, "ttft_s": 0.637, "prefill_tok_s": 1607.8, "decode_tok_s": 52.6, "decode_ms": 19.01, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236]}, {"tag": "a_old163k", "scheme": "1c", "ink_l": 163840, "n_prompt": 8192, "ttft_s": 23.673, "prefill_tok_s": 346.0, "decode_tok_s": 49.15, "decode_ms": 20.35, "tokens_ha
+CB_DONE
+2026-11-28 15:34:15 DONE io_err=0
+=== a_blk163k.log
+2026-11-28 15:34:15 START io_err=0
+CB a_blk163k tree /w INK_L=163840 scheme 1c: model up + decode captured in 60.7 s
+CB a_blk163k warm-up 1024 done
+CB a_blk163k context 1024: TTFT 0.64 s (1612 tok/s prefill), decode 53.15 tok/s (18.81 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+CB a_blk163k context 8192: TTFT 13.02 s (629 tok/s prefill), decode 49.29 tok/s (20.29 ms) at 8264 tokens, hash 806cc200 first [157, 236, 103, 157, 236, 103]
+CBJSON [{"tag": "a_blk163k", "scheme": "1c", "ink_l": 163840, "n_prompt": 1024, "ttft_s": 0.635, "prefill_tok_s": 1611.8, "decode_tok_s": 53.15, "decode_ms": 18.81, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236]}, {"tag": "a_blk163k", "scheme": "1c", "ink_l": 163840, "n_prompt": 8192, "ttft_s": 13.016, "prefill_tok_s": 629.4, "decode_tok_s": 49.29, "decode_ms": 20.29, "tokens_h
+CB_DONE
+2026-11-28 15:35:45 DONE io_err=0
+=== a_new262k.log
+2026-11-28 15:35:45 START io_err=0
+CB a_new262k tree /w INK_L=262144 scheme 1c: model up + decode captured in 69.6 s
+CB a_new262k warm-up 1024 done
+CB a_new262k context 1024: TTFT 0.64 s (1611 tok/s prefill), decode 50.43 tok/s (19.83 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+CB a_new262k context 8192: TTFT 8.64 s (948 tok/s prefill), decode 47.16 tok/s (21.20 ms) at 8264 tokens, hash 806cc200 first [157, 236, 103, 157, 236, 103]
+CBJSON [{"tag": "a_new262k", "scheme": "1c", "ink_l": 262144, "n_prompt": 1024, "ttft_s": 0.636, "prefill_tok_s": 1611.1, "decode_tok_s": 50.43, "decode_ms": 19.83, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236]}, {"tag": "a_new262k", "scheme": "1c", "ink_l": 262144, "n_prompt": 8192, "ttft_s": 8.638, "prefill_tok_s": 948.4, "decode_tok_s": 47.16, "decode_ms": 21.2, "tokens_has
+CB_DONE
+2026-11-28 15:37:15 DONE io_err=0
+=== b_new163840.log
+2026-11-28 15:39:40 START io_err=0
+CB b_new163840 tree /w INK_L=163840 scheme 1c: model up + decode captured in 59.3 s
+CB b_new163840 warm-up 1024 done
+CB b_new163840 warm-up 8192 done
+CB b_new163840 context 1024: TTFT 0.64 s (1612 tok/s prefill), decode 57.71 tok/s (17.33 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+CB b_new163840 context 8192: TTFT 4.79 s (1711 tok/s prefill), decode 53.73 tok/s (18.61 ms) at 8264 tokens, hash 806cc200 first [157, 236, 103, 157, 236, 103]
+CBJSON [{"tag": "b_new163840", "scheme": "1c", "ink_l": 163840, "n_prompt": 1024, "ttft_s": 0.635, "prefill_tok_s": 1611.7, "decode_tok_s": 57.71, "decode_ms": 17.33, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236]}, {"tag": "b_new163840", "scheme": "1c", "ink_l": 163840, "n_prompt": 8192, "ttft_s": 4.787, "prefill_tok_s": 1711.1, "decode_tok_s": 53.73, "decode_ms": 18.61, "toke
+CB_DONE
+2026-11-28 15:41:10 DONE io_err=0
+=== b_new262144.log
+2026-11-28 15:41:10 START io_err=0
+CB b_new262144 tree /w INK_L=262144 scheme 1c: model up + decode captured in 68.9 s
+CB b_new262144 warm-up 1024 done
+CB b_new262144 warm-up 8192 done
+CB b_new262144 context 1024: TTFT 0.63 s (1617 tok/s prefill), decode 57.73 tok/s (17.32 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+CB b_new262144 context 8192: TTFT 4.77 s (1716 tok/s prefill), decode 53.76 tok/s (18.60 ms) at 8264 tokens, hash 806cc200 first [157, 236, 103, 157, 236, 103]
+2026-11-28 14:42:40.998 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4149545728 B, free: 70366848 B, largest free block: 7184384 B) (assert.hpp:104)
+CB b_new262144 DRAM free after the run: 2240 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "b_new262144", "scheme": "1c", "ink_l": 262144, "n_prompt": 1024, "ttft_s": 0.633, "prefill_tok_s": 1616.5, "decode_tok_s": 57.73, "decode_ms": 17.32, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236], "dram_free_mb": 2240}, {"tag": "b_new262144", "scheme": "1c", "ink_l": 262144, "n_prompt": 8192, "ttft_s": 4.774, "prefill_tok_s": 1715.9, "decode_tok_s": 53.76, "de
+CB_DONE
+2026-11-28 15:42:56 DONE io_err=0
+=== b_old163840.log
+2026-11-28 15:42:56 START io_err=0
+CB b_old163840 tree /w (tree 041e868) INK_L=163840 scheme 1c: model up + decode captured in 58.9 s
+CB b_old163840 warm-up 1024 done
+CB b_old163840 warm-up 8192 done
+CB b_old163840 context 1024: TTFT 0.63 s (1615 tok/s prefill), decode 52.68 tok/s (18.98 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+CB b_old163840 context 8192: TTFT 4.78 s (1713 tok/s prefill), decode 49.20 tok/s (20.32 ms) at 8264 tokens, hash 806cc200 first [157, 236, 103, 157, 236, 103]
+2026-11-28 14:44:16.632 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4146006784 B, free: 73905792 B, largest free block: 7077888 B) (assert.hpp:104)
+CB b_old163840 DRAM free after the run: 3968 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "b_old163840", "scheme": "1c", "ink_l": 163840, "n_prompt": 1024, "ttft_s": 0.634, "prefill_tok_s": 1614.8, "decode_tok_s": 52.68, "decode_ms": 18.98, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236], "dram_free_mb": 3968}, {"tag": "b_old163840", "scheme": "1c", "ink_l": 163840, "n_prompt": 8192, "ttft_s": 4.782, "prefill_tok_s": 1713.2, "decode_tok_s": 49.2, "dec
+CB_DONE
+2026-11-28 15:44:26 DONE io_err=0
+=== c_start393216.log
+2026-11-28 15:46:10 START io_err=0
+CB c_start393216 tree /w INK_L=393216 scheme 1c: model up + decode captured in 83.7 s
+CB c_start393216 context 1024: TTFT 2.50 s (409 tok/s prefill), decode 57.95 tok/s (17.26 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+2026-11-28 14:47:40.232 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4139127552 B, free: 80785024 B, largest free block: 7098944 B) (assert.hpp:104)
+CB c_start393216 DRAM free after the run: 1216 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "c_start393216", "scheme": "1c", "ink_l": 393216, "n_prompt": 1024, "ttft_s": 2.503, "prefill_tok_s": 409.1, "decode_tok_s": 57.95, "decode_ms": 17.26, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236], "dram_free_mb": 1216}]
+CB_DONE
+2026-11-28 15:47:55 DONE io_err=0
+=== d_start425984.log
+2026-11-28 15:52:19 START io_err=0
+CB d_start425984 tree /w INK_L=425984 scheme 1c: model up + decode captured in 86.9 s
+CB d_start425984 context 1024: TTFT 2.46 s (416 tok/s prefill), decode 58.87 tok/s (16.99 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+2026-11-28 14:53:52.786 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4140307200 B, free: 79605376 B, largest free block: 7733248 B) (assert.hpp:104)
+CB d_start425984 DRAM free after the run: 640 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "d_start425984", "scheme": "1c", "ink_l": 425984, "n_prompt": 1024, "ttft_s": 2.463, "prefill_tok_s": 415.7, "decode_tok_s": 58.87, "decode_ms": 16.99, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236], "dram_free_mb": 640}]
+CB_DONE
+2026-11-28 15:54:04 DONE io_err=0
+=== d_start458752.log
+2026-11-28 15:50:34 START io_err=0
+CB d_start458752 tree /w INK_L=458752 scheme 1c: model up + decode captured in 88.5 s
+2026-11-28 14:52:07.128 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 56623104 B DRAM buffer across 8 banks, where each bank needs to store 7077888 B, but bank size is 4219912576 B (allocated: 4209325184 B, free: 10587392 B, largest free block: 5821312 B) (assert.hpp:104)
+Out of Memory: Not enough space to allocate 56623104 B DRAM buffer across 8 banks, where each bank needs to store 7077888 B, but bank size is 4219912576 B (allocated: 4209325184 B, free: 10587392 B, largest free block: 5821312 B)
+2026-11-28 15:52:19 FAILED
+=== e_gsm426k.log
+2026-11-28 15:54:27 START io_err=0
+GSM_SCORE 10/10  decode 68.84 tok/s
+2026-11-28 15:57:13 DONE io_err=0
+=== g_niah260096.log
+2026-11-28 16:19:02 START io_err=0
+NIAH prompt 260307 tokens, prefill 399.5 s (652 tok/s), 779 tokens out
+NIAH answer: 'Amber: 52445\nBasalt: 29772\nCedar: 61750\nDune: 95319\nEmber: 16328\nFjord: 19494\nGarnet: 80239\nHarbor: 22337\nIris: 57931\nJuniper: 86387\nKestrel: 17602\nLumen: 76510\nMaple: 38140\nNimbus: 14914\nOnyx: 21265\nPebble: 66838\nQuartz: 64810\nRaven: 19156\nSierra: 41544\nTundra: 21889<|end_message|><|content_model_end_sampling|>'
+NIAH_RESULT N=260307 scheme=1c: 20/20 needles (vault + code), 20/20 codes anywhere
+2026-11-28 16:27:47 DONE io_err=0
+=== g_long260096.log
+2026-11-28 16:27:47 START io_err=0
+CB g_long260096 tree /w INK_L=262144 scheme 1c: model up + decode captured in 71.1 s
+CB g_long260096 warm-up 1024 done
+CB g_long260096 context 260096: TTFT 380.84 s (683 tok/s prefill), decode 17.92 tok/s (55.81 ms) at 260168 tokens, hash a60dce8b first [220, 16, 13, 220, 16, 13]
+2026-11-28 15:35:31.740 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4110635776 B, free: 109276800 B, largest free block: 8269824 B) (assert.hpp:104)
+CB g_long260096 DRAM free after the run: 2240 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "g_long260096", "scheme": "1c", "ink_l": 262144, "n_prompt": 260096, "ttft_s": 380.843, "prefill_tok_s": 682.9, "decode_tok_s": 17.92, "decode_ms": 55.81, "tokens_hash": "a60dce8b", "first": [220, 16, 13, 220, 16, 13], "dram_free_mb": 2240}]
+CB_DONE
+2026-11-28 16:35:33 DONE io_err=0
+=== g_niah292864.log
+2026-11-28 16:10:02 START io_err=0
+2026-11-28 15:18:57.915 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 94371840 B DRAM buffer across 8 banks, where each bank needs to store 11796480 B, but bank size is 4219912576 B (allocated: 4188890880 B, free: 31021696 B, largest free block: 10015616 B) (assert.hpp:104)
+Out of Memory: Not enough space to allocate 94371840 B DRAM buffer across 8 banks, where each bank needs to store 11796480 B, but bank size is 4219912576 B (allocated: 4188890880 B, free: 31021696 B, largest free block: 10015616 B)
+2026-11-28 16:19:02 FAILED
+=== i_long260096.log
+2026-11-28 16:46:22 START io_err=0
+CB i_long260096 tree /w INK_L=262144 scheme 1c: model up + decode captured in 73.6 s
+CB i_long260096 warm-up 1024 done
+CB i_long260096 context 260096: TTFT 380.63 s (683 tok/s prefill), decode 31.39 tok/s (31.86 ms) at 260168 tokens, hash a60dce8b first [220, 16, 13, 220, 16, 13]
+2026-11-28 15:54:05.411 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4110635776 B, free: 109276800 B, largest free block: 8269824 B) (assert.hpp:104)
+CB i_long260096 DRAM free after the run: 2240 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "i_long260096", "scheme": "1c", "ink_l": 262144, "n_prompt": 260096, "ttft_s": 380.634, "prefill_tok_s": 683.3, "decode_tok_s": 31.39, "decode_ms": 31.86, "tokens_hash": "a60dce8b", "first": [220, 16, 13, 220, 16, 13], "dram_free_mb": 2240}]
+CB_DONE
+2026-11-28 16:54:07 DONE io_err=0
+=== i_dr_old.log
+2026-11-28 16:54:07 START io_err=0
+DR tokens hash 9cad1fb5 first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=163840 KV_BF8=1: context 1024: decode 52.4 tok/s
+2026-11-28 16:55:22 DONE io_err=0
+=== i_dr_new.log
+2026-11-28 16:55:22 START io_err=0
+DR tokens hash 9cad1fb5 first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=163840 KV_BF8=1: context 1024: decode 55.5 tok/s
+2026-11-28 16:56:52 DONE io_err=0
+=== i_dr_new262.log
+2026-11-28 16:56:52 START io_err=0
+DR tokens hash 9cad1fb5 first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=262144 KV_BF8=1: context 1024: decode 57.7 tok/s
+2026-11-28 16:58:22 DONE io_err=0
+=== i_dr_old2.log
+2026-11-28 16:58:23 START io_err=0
+DR tokens hash 9cad1fb5 first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=163840 KV_BF8=1: context 1024: decode 50.7 tok/s
+2026-11-28 16:59:53 DONE io_err=0
+=== i_niah292864.log
+2026-11-28 16:59:53 START io_err=0
+NIAH prompt 293075 tokens, prefill 464.4 s (631 tok/s), 849 tokens out
+NIAH answer: 'Amber: 52445\nBasalt: 29772\nCedar: 61750\nDune: 95319\nEmber: 16328\nFjord: 19494\nGarnet: 80239\nHarbor: 22337\nIris: 57931\nJuniper: 86387<|end_message|><|content_model_end_sampling|>'
+NIAH_RESULT N=293075 scheme=1c: 10/20 needles (vault + code), 10/20 codes anywhere
+2026-11-28 17:09:38 DONE io_err=0
+=== j_kbf260096.log
+2026-11-28 17:09:55 START io_err=0
+CB j_kbf260096 tree /w INK_L=262144 scheme 1c: model up + decode captured in 69.9 s
+CB j_kbf260096 warm-up 1024 done
+CB j_kbf260096 context 260096: TTFT 380.28 s (684 tok/s prefill), decode 32.61 tok/s (30.66 ms) at 260168 tokens, hash a60dce8b first [220, 16, 13, 220, 16, 13]
+2026-11-28 16:17:37.006 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4112237312 B, free: 107675264 B, largest free block: 8269824 B) (assert.hpp:104)
+CB j_kbf260096 DRAM free after the run: 3328 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "j_kbf260096", "scheme": "1c", "ink_l": 262144, "n_prompt": 260096, "ttft_s": 380.277, "prefill_tok_s": 684.0, "decode_tok_s": 32.61, "decode_ms": 30.66, "tokens_hash": "a60dce8b", "first": [220, 16, 13, 220, 16, 13], "dram_free_mb": 3328}]
+CB_DONE
+2026-11-28 17:17:41 DONE io_err=0
+=== pm2.log
+2026-11-28 16:42:56 START io_err=0
+PM after capture: 27871 MB allocated, largest free 4275 MB
+PM chunk 1 p0 0: 29667 MB allocated, largest free 2348 MB, kb entries 4
+PM chunk 9 p0 16384: 29742 MB allocated, largest free 2188 MB, kb entries 8
+PM chunk 17 p0 32768: 29810 MB allocated, largest free 2147 MB, kb entries 8
+PM chunk 25 p0 49152: 29878 MB allocated, largest free 2036 MB, kb entries 8
+PM chunk 33 p0 65536: 29946 MB allocated, largest free 2008 MB, kb entries 8
+PM chunk 41 p0 81920: 30014 MB allocated, largest free 1940 MB, kb entries 8
+PM prefill 98304 in 93.0 s; max after a chunk 30074 MB; now 28445 MB
+2026-11-28 16:45:56 DONE io_err=0
+=== m2_start1048576.log
+2026-11-28 17:18:52 START io_err=0
+CB m2_start1048576 tree /w INK_L=1048576 scheme ep: model up + decode captured in 126.0 s
+CB m2_start1048576 context 1024: TTFT 28.79 s (36 tok/s prefill), decode 64.60 tok/s (15.48 ms) at 1096 tokens, hash 3edfead7 first [236, 95, 157, 236, 94, 157]
+2026-11-28 16:21:34.710 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4154922304 B, free: 64990272 B, largest free block: 5857280 B) (assert.hpp:104)
+CB m2_start1048576 DRAM free after the run: 1472 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "m2_start1048576", "scheme": "ep", "ink_l": 1048576, "n_prompt": 1024, "ttft_s": 28.785, "prefill_tok_s": 35.6, "decode_tok_s": 64.6, "decode_ms": 15.48, "tokens_hash": "3edfead7", "first": [236, 95, 157, 236, 94, 157], "dram_free_mb": 1472}]
+CB_DONE
+2026-11-28 17:21:37 DONE io_err=0
+=== m2_niah1046528.log
+2026-11-28 17:21:37 START io_err=0
+2026-11-28 16:27:14.842 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 150994944 B DRAM buffer across 8 banks, where each bank needs to store 18874368 B, but bank size is 4219912576 B (allocated: 4193448512 B, free: 26464064 B, largest free block: 16055424 B) (assert.hpp:104)
+Out of Memory: Not enough space to allocate 150994944 B DRAM buffer across 8 banks, where each bank needs to store 18874368 B, but bank size is 4219912576 B (allocated: 4193448512 B, free: 26464064 B, largest free block: 16055424 B)
+2026-11-28 17:27:23 FAILED
+=== m2_niah784384.log
+2026-11-28 17:38:27 START io_err=0
+NIAH prompt 784595 tokens, prefill 1583.4 s (496 tok/s), 803 tokens out
+NIAH answer: 'Amber: 52445\nBasalt: 29772\nCedar: 61750\nDune: 95319\nEmber: 16328\nFjord: 19494\nGarnet: 80239\nHarbor: 22337<|end_message|><|content_model_end_sampling|>'
+NIAH_RESULT N=784595 scheme=ep: 8/20 needles (vault + code), 8/20 codes anywhere
+2026-11-28 18:06:58 DONE io_err=0
+=== m2_long784384.log
+2026-11-28 18:06:58 START io_err=0
+CB m2_long784384 tree /w INK_L=786432 scheme ep: model up + decode captured in 69.2 s
+CB m2_long784384 warm-up 1024 done
+CB m2_long784384 context 784384: TTFT 1566.67 s (501 tok/s prefill), decode 19.75 tok/s (50.63 ms) at 784456 tokens, hash e1331831 first [63228, 63228, 63228, 63228, 63228, 63228]
+2026-11-28 17:34:25.621 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4156604736 B, free: 63307840 B, largest free block: 7373376 B) (assert.hpp:104)
+CB m2_long784384 DRAM free after the run: 3840 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "m2_long784384", "scheme": "ep", "ink_l": 786432, "n_prompt": 784384, "ttft_s": 1566.671, "prefill_tok_s": 500.7, "decode_tok_s": 19.75, "decode_ms": 50.63, "tokens_hash": "e1331831", "first": [63228, 63228, 63228, 63228, 63228, 63228], "dram_free_mb": 3840}]
+CB_DONE
+2026-11-28 18:34:29 DONE io_err=0
+=== lcdec270016.log
+2026-11-28 18:58:24 START io_err=0
+LC prefill 270016 tokens 388.9s
+LC decode 15 steps 31.7 ms/token (blocking), tokens [200001, 200008, 371, 150409, 150008, 151470, 302, 149878, 162519, 159978, 150299, 13, 150860, 151974, 25, 196980]
+2026-11-28 18:12:09.938 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 415432704 B DRAM buffer across 8 banks, where each bank needs to store 51929088 B, but bank size is 4219912576 B (allocated: 3899473280 B, free: 320439296 B, largest free block: 36783104 B) (assert.hpp:104)
+Out of Memory: Not enough space to allocate 415432704 B DRAM buffer across 8 banks, where each bank needs to store 51929088 B, but bank size is 4219912576 B (allocated: 3899473280 B, free: 320439296 B, largest free block: 36783104 B)
+2026-11-28 19:12:24 FAILED
+=== lcref270016b.log
+2026-11-28 19:20:15 START io_err=0
+LC_REF_ONLY: reference prefill in a fresh process
+2026-11-28 18:27:33.174 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 415236096 B DRAM buffer across 8 banks, where each bank needs to store 51904512 B, but bank size is 4219912576 B (allocated: 3841906048 B, free: 378006528 B, largest free block: 47659904 B) (assert.hpp:104)
+Out of Memory: Not enough space to allocate 415236096 B DRAM buffer across 8 banks, where each bank needs to store 51904512 B, but bank size is 4219912576 B (allocated: 3841906048 B, free: 378006528 B, largest free block: 47659904 B)
+2026-11-28 19:27:45 FAILED
+=== m4_start1048576_fabricfail.log
+2026-11-28 19:29:48 START io_err=0
+2026-11-28 18:30:05.832 | error    |           Metal |   master chan= 6 logical=e0-6 (LOGICAL) status=0xa0b0c0d0 (STARTED)  <-- least progress (fabric_firmware_initializer.cpp:217)
+2026-11-28 18:30:05.832 | error    |           Metal |   sub    chan= 4 logical=e0-4 (LOGICAL) status=0xa0b0c0d0 (STARTED)  <-- least progress (fabric_firmware_initializer.cpp:217)
+2026-11-28 18:30:05.832 | error    |           Metal | Earliest init stage reached: STARTED (2 core(s) stuck at this stage). (fabric_firmware_initializer.cpp:226)
+2026-11-28 18:30:05.832 | critical |          Always | TT_THROW: Fabric Router Sync: Timeout after 10000 ms on Device 2: expected status 0xa2b2c2d2. Master chan=6 got 0xa0b0c0d0. furthest-behind stage: STARTED (2 core(s), e.g. chan=6 got 0xa0b0c0d0). Hint: router(s) likely entered the main function but did not complete the remote (ethernet) handshake. Ethernet handshake likely failed -- the link m
+Fabric Router Sync: Timeout after 10000 ms on Device 2: expected status 0xa2b2c2d2. Master chan=6 got 0xa0b0c0d0. furthest-behind stage: STARTED (2 core(s), e.g. chan=6 got 0xa0b0c0d0). Hint: router(s) likely entered the main function but did not complete the remote (ethernet) handshake. Ethernet handshake likely failed -- the link may not be healthy. Investigate link training state, cable integri
+2026-11-28 19:30:18 FAILED
+=== m4_start1048576.log
+2026-11-28 19:31:39 START io_err=0
+CB m4_start1048576 tree /w INK_L=1048576 scheme ep: model up + decode captured in 70.8 s
+CB m4_start1048576 context 1024: TTFT 582.50 s (2 tok/s prefill), decode 76.44 tok/s (13.08 ms) at 1096 tokens, hash 701f394d first [103, 157, 236, 103, 157, 236]
+2026-11-28 18:42:36.901 | critical |          Always | TT_FATAL: Out of Memory: Not enough space to allocate 67108864 B DRAM buffer across 8 banks, where each bank needs to store 8388608 B, but bank size is 4219912576 B (allocated: 4183838272 B, free: 36074304 B, largest free block: 5249344 B) (assert.hpp:104)
+CB m4_start1048576 DRAM free after the run: 6784 MB (64 MB blocks; per card on the mesh)
+CBJSON [{"tag": "m4_start1048576", "scheme": "ep", "ink_l": 1048576, "n_prompt": 1024, "ttft_s": 582.5, "prefill_tok_s": 1.8, "decode_tok_s": 76.44, "decode_ms": 13.08, "tokens_hash": "701f394d", "first": [103, 157, 236, 103, 157, 236], "dram_free_mb": 6784}]
+CB_DONE
+2026-11-28 19:42:40 DONE io_err=0
+=== m4_niah1046528.log
+2026-11-28 19:42:40 START io_err=0
+NIAH_TIME TTFT 11108.9 s (prefill + first token), decode 16.47 tok/s over 548 tokens
+NIAH prompt 1046739 tokens, prefill 11108.9 s (94 tok/s), 549 tokens out
+NIAH answer: 'Amber: 52445\nBasalt: 29772\nCedar: 61750\nDune: 95319\nEmber: 16328\nFjord: 19494\nGarnet: 80239\nHarbor: 22337\nIris: 57931\nJuniper: 86387\nKestrel: 17602\nLumen: 76510\nMaple: 38140\nNimbus: 14914\nOnyx: 21265\nPebble: 66838\nQuartz: 64810\nRaven: 19156\nSierra: 41544\nTundra: 21889<|end_message|><|content_model_end_sampling|>'
+NIAH_RESULT N=1046739 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+2026-11-28 22:59:47 DONE io_err=0
+=== seq_m2.log
+2026-11-28 17:21:37 start OK 1048576
+2026-11-28 17:21:37 CAP 1048576
+2026-11-28 17:27:23 niah FAILED
+RESET rc 0 smoke 2/2
+2026-11-28 18:06:58 niah done 786432
+RESET rc 1 smoke 2/2
+2026-11-28 18:35:32 SEQ_M2B_DONE
+=== seq_m4.log
+2026-11-28 19:30:18 start FAILED 1048576
+RESET4 rc 0 smoke 4/4
+2026-11-28 19:42:40 start OK 1048576
+2026-11-28 22:39:34 paused the 4 h job timeouts (STOP) so the 1M NIAH can finish
+2026-11-28 22:59:33 ctx: NIAH timeouts resumed (python had exited)
+2026-11-28 22:59:47 niah done 1048576
+RESET4 rc 0 smoke 4/4
+2026-11-28 23:01:01 SEQ_M4_DONE

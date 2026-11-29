@@ -1,0 +1,219 @@
+START phaseC 14:59:10 merged 4a74d4b 
+== c1bt 14:59:56 rc 0 load 1.67 2.22 2.23 previous-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=1c chunk=2048: TTFT median 4.65 s ([4.65, 4.64, 4.65]) = 1764 tok/s
+EXIT_CODE 0
+== c1t 15:00:39 rc 0 load 2.90 2.54 2.34 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=1c chunk=2048: TTFT median 4.62 s ([4.62, 4.62, 4.62]) = 1773 tok/s
+EXIT_CODE 0
+== c1e 15:01:19 rc 0 load 2.15 2.39 2.30 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=0 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=1c chunk=2048: TTFT median 4.62 s ([4.62, 4.62, 4.62]) = 1775 tok/s
+EXIT_CODE 0
+== c1t2 15:02:03 rc 0 load 1.58 2.21 2.24 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=1c chunk=2048: TTFT median 4.62 s ([4.62, 4.62, 4.62]) = 1774 tok/s
+EXIT_CODE 0
+== c1k 15:02:46 rc 0 load 1.31 2.05 2.18 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_K1RG=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=1c chunk=2048: TTFT median 4.45 s ([4.45, 4.45, 4.45]) = 1841 tok/s
+EXIT_CODE 0
+== c1o 15:03:27 rc 0 load 1.73 2.07 2.18 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=1c chunk=2048: TTFT median 4.49 s ([4.49, 4.49, 4.49]) = 1826 tok/s
+EXIT_CODE 0
+== c11k 15:03:52 rc 0 load 1.89 2.08 2.18 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=3072 PB_N=1024 PB_REP=3 python pf_base.py]
+PB_RESULT N=1024 scheme=1c chunk=2048: TTFT median 0.60 s ([0.6, 0.6, 0.6]) = 1701 tok/s
+EXIT_CODE 0
+== c132k 15:05:41 rc 0 load 1.26 1.83 2.08 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=34816 PB_N=32768 PB_REP=3 python pf_base.py]
+PB_RESULT N=32768 scheme=1c chunk=2048: TTFT median 21.20 s ([21.19, 21.32, 21.2]) = 1546 tok/s
+EXIT_CODE 0
+== c1d0 15:06:14 rc 0 load 1.21 1.77 2.05 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=0 INK_L=10240 DR_N=1024,8192 DR_G=128 python dec_rate.py]
+DR tokens hash 9cad1fb5 first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=10240 KV_BF8=1: context 1024: decode 56.0 tok/s
+DR tokens hash a56cf35f first [157, 236, 94, 157, 236, 94]
+DR 1c INK_L=10240 KV_BF8=1: context 8192: decode 52.4 tok/s
+EXIT_CODE 0
+== c1d1 15:06:47 rc 0 load 1.53 1.79 2.05 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=1 INK_L=10240 DR_N=1024,8192 DR_G=128 python dec_rate.py]
+DR tokens hash 9cad1fb5 first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=10240 KV_BF8=1: context 1024: decode 56.9 tok/s
+DR tokens hash a56cf35f first [157, 236, 94, 157, 236, 94]
+DR 1c INK_L=10240 KV_BF8=1: context 8192: decode 53.0 tok/s
+EXIT_CODE 0
+== c1L0 15:07:28 rc 0 load 1.47 1.75 2.02 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=0 INK_L=163840 DR_N=1024 DR_G=64 python dec_rate.py]
+DR tokens hash 3e7c715c first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=163840 KV_BF8=1: context 1024: decode 34.6 tok/s
+EXIT_CODE 0
+== c1L1 15:08:05 rc 0 load 2.54 1.96 2.08 final-tree cards 0 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=1 INK_L=163840 DR_N=1024 DR_G=64 python dec_rate.py]
+DR tokens hash 3e7c715c first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=163840 KV_BF8=1: context 1024: decode 54.7 tok/s
+EXIT_CODE 0
+== c2bt 15:08:57 rc 0 load 1.71 1.83 2.03 previous-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.61 s ([3.61, 3.62, 3.61]) = 2266 tok/s
+EXIT_CODE 0
+== c2t 15:09:47 rc 0 load 1.45 1.74 1.98 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.41 s ([3.42, 3.41, 3.41]) = 2401 tok/s
+EXIT_CODE 0
+== c2e 15:10:36 rc 0 load 1.33 1.67 1.95 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=0 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.62 s ([3.62, 3.63, 3.62]) = 2263 tok/s
+EXIT_CODE 0
+== c2t2 15:11:27 rc 0 load 1.34 1.63 1.92 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.41 s ([3.41, 3.41, 3.42]) = 2400 tok/s
+EXIT_CODE 0
+== c2k 15:12:17 rc 0 load 2.30 1.83 1.97 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_K1RG=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.31 s ([3.32, 3.31, 3.31]) = 2472 tok/s
+EXIT_CODE 0
+== c2o 15:13:07 rc 0 load 1.64 1.73 1.93 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.34 s ([3.34, 3.34, 3.34]) = 2453 tok/s
+EXIT_CODE 0
+== c21k 15:13:45 rc 0 load 1.54 1.69 1.91 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=3072 PB_N=1024 PB_REP=3 python pf_base.py]
+PB_RESULT N=1024 scheme=ep chunk=2048: TTFT median 0.66 s ([0.66, 0.66, 0.67]) = 1547 tok/s
+EXIT_CODE 0
+== c232k 15:15:27 rc 0 load 1.24 1.55 1.83 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=34816 PB_N=32768 PB_REP=3 python pf_base.py]
+PB_RESULT N=32768 scheme=ep chunk=2048: TTFT median 16.34 s ([16.34, 16.44, 16.34]) = 2006 tok/s
+EXIT_CODE 0
+== c2d0 15:16:12 rc 0 load 1.36 1.54 1.81 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=0 INK_L=10240 DR_N=1024,8192 DR_G=128 python dec_rate.py]
+DR tokens hash 9b500547 first [157, 236, 95, 157, 236, 103]
+DR ep INK_L=10240 KV_BF8=1: context 1024: decode 59.5 tok/s
+DR tokens hash a56cf35f first [157, 236, 94, 157, 236, 94]
+DR ep INK_L=10240 KV_BF8=1: context 8192: decode 55.7 tok/s
+EXIT_CODE 0
+== c2d1 15:16:56 rc 0 load 1.29 1.49 1.79 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=1 INK_L=10240 DR_N=1024,8192 DR_G=128 python dec_rate.py]
+DR tokens hash 9b500547 first [157, 236, 95, 157, 236, 103]
+DR ep INK_L=10240 KV_BF8=1: context 1024: decode 66.6 tok/s
+DR tokens hash a56cf35f first [157, 236, 94, 157, 236, 94]
+DR ep INK_L=10240 KV_BF8=1: context 8192: decode 61.7 tok/s
+EXIT_CODE 0
+== c2L0 15:17:45 rc 0 load 2.40 1.73 1.85 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=0 INK_L=163840 DR_N=1024 DR_G=64 python dec_rate.py]
+DR tokens hash ade227e8 first [157, 236, 95, 157, 236, 103]
+DR ep INK_L=163840 KV_BF8=1: context 1024: decode 20.3 tok/s
+EXIT_CODE 0
+== c2L1 15:18:29 rc 0 load 1.58 1.61 1.80 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=1 INK_L=163840 DR_N=1024 DR_G=64 python dec_rate.py]
+DR tokens hash ade227e8 first [157, 236, 95, 157, 236, 103]
+DR ep INK_L=163840 KV_BF8=1: context 1024: decode 61.4 tok/s
+EXIT_CODE 0
+QUIET12_DONE 15:18:29
+RESET4 15:19:26 rc 0 smoke 4/4
+== c4bt 15:20:23 rc 0 load 1.40 1.51 1.74 previous-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.31 s ([3.3, 3.31, 3.33]) = 2475 tok/s
+EXIT_CODE 0
+== c4t 15:21:30 rc 0 load 2.61 1.86 1.84 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.12 s ([3.11, 3.13, 3.12]) = 2626 tok/s
+EXIT_CODE 0
+== c4e 15:22:25 rc 0 load 2.27 1.91 1.86 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=0 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.35 s ([3.35, 3.35, 3.35]) = 2446 tok/s
+EXIT_CODE 0
+== c4t2 15:23:20 rc 0 load 1.68 1.81 1.83 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.13 s ([3.12, 3.13, 3.16]) = 2617 tok/s
+EXIT_CODE 0
+== c4k 15:24:14 rc 0 load 1.84 1.86 1.85 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_K1RG=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.07 s ([3.05, 3.07, 3.07]) = 2672 tok/s
+EXIT_CODE 0
+== c4o 15:25:09 rc 0 load 1.72 1.83 1.84 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_RECAP=0 INK_L=10240 PB_N=8192 PB_REP=3 python pf_base.py]
+PB_RESULT N=8192 scheme=ep chunk=2048: TTFT median 3.10 s ([3.09, 3.1, 3.1]) = 2644 tok/s
+EXIT_CODE 0
+== c41k 15:25:56 rc 0 load 1.67 1.81 1.83 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_RECAP=0 INK_L=3072 PB_N=1024 PB_REP=3 python pf_base.py]
+PB_RESULT N=1024 scheme=ep chunk=2048: TTFT median 0.71 s ([0.71, 0.71, 0.72]) = 1444 tok/s
+EXIT_CODE 0
+== c432k 15:27:50 rc 0 load 1.57 1.78 1.81 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_RECAP=0 INK_L=34816 PB_N=32768 PB_REP=3 python pf_base.py]
+PB_RESULT N=32768 scheme=ep chunk=2048: TTFT median 17.02 s ([16.96, 17.09, 17.02]) = 1926 tok/s
+EXIT_CODE 0
+== c4d0 15:28:41 rc 0 load 1.47 1.72 1.79 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 INK_IDXSKIP=0 INK_L=10240 DR_N=1024,8192 DR_G=128 python dec_rate.py]
+DR tokens hash 9cad1fb5 first [236, 103, 157, 236, 103, 157]
+DR ep INK_L=10240 KV_BF8=1: context 1024: decode 64.7 tok/s
+DR tokens hash a56cf35f first [157, 236, 94, 157, 236, 94]
+DR ep INK_L=10240 KV_BF8=1: context 8192: decode 60.8 tok/s
+EXIT_CODE 0
+== c4d1 15:29:31 rc 0 load 1.40 1.67 1.77 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 INK_IDXSKIP=1 INK_L=10240 DR_N=1024,8192 DR_G=128 python dec_rate.py]
+DR tokens hash 9cad1fb5 first [236, 103, 157, 236, 103, 157]
+DR ep INK_L=10240 KV_BF8=1: context 1024: decode 75.7 tok/s
+DR tokens hash a56cf35f first [157, 236, 94, 157, 236, 94]
+DR ep INK_L=10240 KV_BF8=1: context 8192: decode 70.2 tok/s
+EXIT_CODE 0
+== a4ref 15:30:20 rc 0 load 1.34 1.61 1.75 previous-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 AB_MODES=e=R AB_SAVE=/out/im/ref4.pt python pft_ab.py]
+AB round 0: e 6455
+AB round 1: e 3936
+AB e: 3936 ms (2082 tok/s) runs [6455, 3936]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a4def 15:31:21 rc 0 load 1.56 1.65 1.75 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 AB_MODES=e=R,t=R+T AB_REF=/out/im/ref4.pt python pft_ab.py]
+AB round 0: e 6403, t 8289
+AB round 1: e 4225, t 3434
+AB e vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB e: 4225 ms (1939 tok/s) runs [6403, 4225]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 3434 ms (2386 tok/s) runs [8289, 3434]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a4og 15:32:22 rc 0 load 1.51 1.62 1.73 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 INK_PF_OGATE=1 AB_MODES=e=R,t=R+T AB_REF=/out/im/ref4.pt python pft_ab.py]
+AB round 0: e 6344, t 8164
+AB round 1: e 4150, t 3386
+AB e vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB e: 4150 ms (1974 tok/s) runs [6344, 4150]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 3386 ms (2419 tok/s) runs [8164, 3386]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a4k1 15:33:23 rc 0 load 1.61 1.65 1.74 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 INK_PF_OGATE=1 INK_PF_K1RG=1 AB_MODES=e=R,t=R+T AB_REF=/out/im/ref4.pt python pft_ab.py]
+AB round 0: e 6296, t 8139
+AB round 1: e 4112, t 3336
+AB e vs ref e: PCC 0.998442 max|d| 1.405e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 0.998442 max|d| 1.405e+00 top-1 151918 / 151918
+AB e: 4112 ms (1992 tok/s) runs [6296, 4112]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 3336 ms (2456 tok/s) runs [8139, 3336]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== b4g 15:34:20 rc 0 load 2.00 1.76 1.77 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_RECAP=0 INK_L=4096 PG_REF=/out/golden/qfp32 PG_SETS=sky,gsm1k python pf_gate.py]
+PG sky envelope: hidden: 0 visits below the envelope; closest visit 45: 0.9984 vs limit 0.9970 [reported, not gated]; final 0.9983 >= 0.9970: OK [reported, not gated]
+PG sky position 21: ours top-2 [13, 149894] margin 0.1367; reference top-2 [149894, 13] margin 0.2500
+PG sky (24 tokens): hidden PCC min 0.99830 (record 48), median 0.99956; raw logits PCC 0.99046; top-1 last 16 positions 16/16 (margin rule), raw 15/16: OK
+PG gsm1k envelope: hidden: 2 visits below the envelope (first visit 44: 0.9454 < 0.9459); closest visit 45: 0.9352 vs limit 0.9387; final 0.9371 >= 0.9365: OK [reported, not gated]
+PG gsm1k (1024 tokens): hidden PCC min 0.91452 (record 46), median 0.99136; raw logits PCC 0.95182; top-1 982/1024 (95.9 %, margin rule), raw 908/1024: BAD
+PG_RESULT scheme=ep chunk=2048: BAD
+EXIT_CODE 0
+== b4gk 15:35:16 rc 0 load 2.09 1.82 1.78 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_K1RG=1 INK_PF_RECAP=0 INK_L=4096 PG_REF=/out/golden/qfp32 PG_SETS=sky,gsm1k python pf_gate.py]
+PG sky envelope: hidden: 0 visits below the envelope; closest visit 13: 0.9984 vs limit 0.9970 [reported, not gated]; final 0.9987 >= 0.9970: OK [reported, not gated]
+PG sky position 10: ours top-2 [200049, 198] margin 0.1837; reference top-2 [198, 200049] margin 1.0000
+PG sky (24 tokens): hidden PCC min 0.99839 (record 13), median 0.99955; raw logits PCC 0.99036; top-1 last 16 positions 15/16 (margin rule), raw 15/16: BAD
+PG gsm1k envelope: hidden: 1 visits below the envelope (first visit 45: 0.9362 < 0.9387); closest visit 45: 0.9362 vs limit 0.9387; final 0.9385 >= 0.9365: OK [reported, not gated]
+PG gsm1k (1024 tokens): hidden PCC min 0.91516 (record 46), median 0.99173; raw logits PCC 0.95276; top-1 980/1024 (95.7 %, margin rule), raw 907/1024: BAD
+PG_RESULT scheme=ep chunk=2048: BAD
+EXIT_CODE 0
+== b4sl 15:36:32 rc 0 load 2.35 2.01 1.86 final-tree cards 0,1,2,3 [INK_SCHEME=ep TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 SETUP=ep D=5 SRUN_REF=/out/spec_plain_ep4_b8.json VTDIR=/w python spec_run.py lossless]
+SRUN setup ep (4 card(s)), d=5: traces captured
+SRUN sky: d=5 tokens/pass 2.62 (answer part 2.62), verify 27.62 ms, draft 6.49 ms, tok/s after thinking 75.9
+SRUN sky: 64 tokens, 24 passes, mean accepted 1.62 of 5: IDENTICAL; spec 76.5 tok/s vs plain 75.3
+SRUN code0: d=5 tokens/pass 2.51 (answer part 2.51), verify 27.89 ms, draft 6.47 ms, tok/s after thinking 71.9
+SRUN code0: 256 tokens, 102 passes, mean accepted 1.51 of 5: IDENTICAL; spec 71.8 tok/s vs plain 74.5
+SRUN code1: d=5 tokens/pass 2.50 (answer part 2.50), verify 27.76 ms, draft 6.46 ms, tok/s after thinking 71.7
+SRUN code1: 256 tokens, 103 passes, mean accepted 1.50 of 5: IDENTICAL; spec 71.3 tok/s vs plain 74.6
+SRUN code2: d=5 tokens/pass 3.15 (answer part 3.15), verify 27.82 ms, draft 6.47 ms, tok/s after thinking 90.4
+SRUN code2: 256 tokens, 82 passes, mean accepted 2.15 of 5: IDENTICAL; spec 89.5 tok/s vs plain 74.0
+SPEC_LOSSLESS setup=ep d=5: 4/4 identical -> OK
+SRUN_DONE lossless
+EXIT_CODE 0
+== b4gsm 15:41:57 rc 0 load 1.69 1.85 1.84 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF=1 python gsm_card.py /out/gsm60_ids.json 1024 im_ep4]
+GSM_SCORE 58/60  decode 79.46 tok/s
+EXIT_CODE 0
+== b4n32 15:43:10 rc 0 load 1.65 1.80 1.82 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_L=34816 NI_N=32768 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 32979 tokens, prefill 21.7 s (1520 tok/s), 527 tokens out
+NIAH_RESULT N=32979 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b4n128 15:47:59 rc 0 load 1.08 1.44 1.67 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_L=133120 NI_N=131072 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 131283 tokens, prefill 211.7 s (620 tok/s), 975 tokens out
+NIAH_RESULT N=131283 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b4n128w 15:52:32 rc 0 load 1.23 1.31 1.55 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_L=133120 NI_N=131072 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 131283 tokens, prefill 195.6 s (671 tok/s), 975 tokens out
+NIAH_RESULT N=131283 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+EP4_MAIN_DONE 15:52:32
+== b4w32 15:53:51 rc 0 load 1.29 1.33 1.54 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_GBUCKET=4096 INK_TRACE_MB=1200 INK_L=34816 NI_N=32768 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 32979 tokens, prefill 27.7 s (1191 tok/s), 527 tokens out
+NIAH_RESULT N=32979 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b4w32b 15:55:08 rc 0 load 1.53 1.41 1.55 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_GBUCKET=4096 INK_TRACE_MB=1200 INK_L=34816 NI_N=32768 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 32979 tokens, prefill 26.0 s (1268 tok/s), 527 tokens out
+NIAH_RESULT N=32979 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b4w128 16:00:06 rc 0 load 1.10 1.25 1.44 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_GBUCKET=12288 INK_TRACE_MB=800 INK_L=133120 NI_N=131072 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 131283 tokens, prefill 236.1 s (556 tok/s), 537 tokens out
+NIAH_RESULT N=131283 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b4w128b 16:05:02 rc 0 load 1.06 1.18 1.36 final-tree cards 0,1,2,3 [INK_SCHEME=ep INK_PF_PFG=1 INK_PF_CHUNK=2048 TT_MESH_GRAPH_DESC_PATH=/w/mgd_1x4_ring.textproto INK_TP=4 INK_CACHE_TP=/out/cache_tp4 PB_TRACED=1 INK_PF_GBUCKET=12288 INK_TRACE_MB=800 INK_L=133120 NI_N=131072 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 131283 tokens, prefill 233.6 s (562 tok/s), 537 tokens out
+NIAH_RESULT N=131283 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+RESET4 16:05:58 rc 0 smoke 4/4
+PHASEC_DONE 16:05:58

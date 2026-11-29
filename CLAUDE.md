@@ -15,6 +15,8 @@ plans or names of episodes that are not out yet (Sebastian, 2026-10-31).
 | `qwen-image-2512-p150x2/` | 3 | Qwen-Image-2512 on 1 or 2 p150: `run.sh` (setup / gen / queue / verify), 22 patches on tt-metal `de59f8a658b1` `models/tt_dit`, harness, checks, results |
 | `wan22-a14b-p150x2/` | 4 | Wan 2.2 A14B (T2V, I2V, lightx2v distill, Lightning, SVI) on 2 p150: `run.sh`, 13 patches on tt-metal `de59f8a658b1` `models/tt_dit`, runners, PCC tools, RTX reference, results |
 | `ltx25-p150x2/` | 4 | LTX-2.5 distilled (T2V/I2V with audio) on 2 p150: `run.sh`, 12 patches on top of the Wan ones, runner, CPU reference + PCC tools, RTX reference, results, `LICENSE-LTX-2.x` |
+| `qwen38-27b-p150x4/` | 5 | Qwen 3.8 27B DFlash2 on 4 p150 (TP=4 ring): `serve.sh` (every switch), `build-lib.sh` (libtt_metal with 1,024-byte prefetcher request pages), `qwen36/` (2-card package tree + the 4-card work, patch against it), gate scripts, results |
+| `inkling2-mini-p150x1-4/` | 5 | Inkling-2-Mini port on 1 / 2 / 4 p150 (EP): `run.sh` (setups one / ep2 / ep4, on the Episode 0 tt-metal build), `port/` (model, bsfp4 + other Tensix kernels, measurement and gate scripts, CPU reference), `inputs/`, results |
 | `results/` | 0 | `drama3.csv`, `drama3-runs/` (Episode 0 run directories), `rtx-pro-6000-reference/` (the GPU comparison) |
 
 Weights go to Hugging Face (org https://huggingface.co/exit-the-moat), not into git. Episode 0:

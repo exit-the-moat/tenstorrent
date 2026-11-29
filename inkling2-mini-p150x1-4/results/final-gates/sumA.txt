@@ -1,0 +1,78 @@
+START phaseA 14:34:00 merged 53d89bb 
+== a2ref 14:34:47 rc 0 load 1.24 0.36 0.12 previous-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 AB_MODES=e=R AB_SAVE=/out/im/ref2.pt python pft_ab.py]
+AB round 0: e 5605
+AB round 1: e 4047
+AB e: 4047 ms (2024 tok/s) runs [5605, 4047]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a1ref 14:34:49 rc 0 load 1.24 0.36 0.12 previous-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 AB_MODES=e= AB_SAVE=/out/im/ref1.pt python pft_ab.py]
+AB round 0: e 6708
+AB round 1: e 5523
+AB e: 5523 ms (1483 tok/s) runs [6708, 5523]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a2def 14:36:35 rc 0 load 3.49 1.57 0.59 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 AB_MODES=e=R,t=R+T AB_REF=/out/im/ref2.pt python pft_ab.py]
+AB round 0: e 24966, t 7400
+AB round 1: e 4099, t 3907
+AB e vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB e: 4099 ms (1999 tok/s) runs [24966, 4099]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 3907 ms (2097 tok/s) runs [7400, 3907]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a1def 14:36:41 rc 0 load 3.26 1.58 0.61 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 AB_MODES=e=,t=T AB_REF=/out/im/ref1.pt python pft_ab.py]
+AB round 0: e 24855, t 9575
+AB round 1: e 5442, t 5359
+AB e vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB e: 5442 ms (1505 tok/s) runs [24855, 5442]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 5359 ms (1529 tok/s) runs [9575, 5359]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a2og 14:37:35 rc 0 load 2.78 1.72 0.71 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 INK_PF_OGATE=1 AB_MODES=e=R,t=R+T AB_REF=/out/im/ref2.pt python pft_ab.py]
+AB round 0: e 6386, t 7055
+AB round 1: e 4146, t 3798
+AB e vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB e: 4146 ms (1976 tok/s) runs [6386, 4146]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 3798 ms (2157 tok/s) runs [7055, 3798]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a1og 14:37:42 rc 0 load 2.74 1.75 0.73 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 INK_PF_OGATE=1 AB_MODES=e=,t=T AB_REF=/out/im/ref1.pt python pft_ab.py]
+AB round 0: e 6545, t 9378
+AB round 1: e 5306, t 5223
+AB e vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB e: 5306 ms (1544 tok/s) runs [6545, 5306]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 5223 ms (1569 tok/s) runs [9378, 5223]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a2k1 14:38:35 rc 0 load 3.59 2.14 0.92 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 INK_PF_OGATE=1 INK_PF_K1RG=1 AB_MODES=e=R,t=R+T AB_REF=/out/im/ref2.pt python pft_ab.py]
+AB round 0: e 7015, t 7148
+AB round 1: e 4224, t 3726
+AB e vs ref e: PCC 0.996649 max|d| 2.562e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 0.996649 max|d| 2.562e+00 top-1 151918 / 151918
+AB e: 4224 ms (1940 tok/s) runs [7015, 4224]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 3726 ms (2199 tok/s) runs [7148, 3726]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a1k1 14:38:44 rc 0 load 3.34 2.14 0.93 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 INK_PF_OGATE=1 INK_PF_K1RG=1 AB_MODES=e=,t=T AB_REF=/out/im/ref1.pt python pft_ab.py]
+AB round 0: e 6442, t 9317
+AB round 1: e 5272, t 5207
+AB e vs ref e: PCC 0.998760 max|d| 1.609e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 0.998760 max|d| 1.609e+00 top-1 151918 / 151918
+AB e: 5272 ms (1554 tok/s) runs [6442, 5272]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 5207 ms (1573 tok/s) runs [9317, 5207]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+== a2d0 14:39:36 rc 0 load 3.64 2.39 1.08 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=0 INK_L=10240 DR_N=1024 DR_G=64 python dec_rate.py]
+DR tokens hash ade227e8 first [157, 236, 95, 157, 236, 103]
+DR ep INK_L=10240 KV_BF8=1: context 1024: decode 58.0 tok/s
+EXIT_CODE 0
+== a1d0 14:39:37 rc 0 load 3.64 2.39 1.08 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=0 INK_L=10240 DR_N=1024 DR_G=64 python dec_rate.py]
+DR tokens hash 3e7c715c first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=10240 KV_BF8=1: context 1024: decode 55.1 tok/s
+EXIT_CODE 0
+== a1d1 14:40:15 rc 0 load 3.55 2.49 1.17 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=1 INK_L=10240 DR_N=1024 DR_G=64 python dec_rate.py]
+DR tokens hash 3e7c715c first [236, 103, 157, 236, 103, 157]
+DR 1c INK_L=10240 KV_BF8=1: context 1024: decode 55.7 tok/s
+EXIT_CODE 0
+LANE_DONE 1 14:40:15
+== a2d1 14:40:16 rc 0 load 3.42 2.48 1.17 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_IDXSKIP=1 INK_L=10240 DR_N=1024 DR_G=64 python dec_rate.py]
+DR tokens hash ade227e8 first [157, 236, 95, 157, 236, 103]
+DR ep INK_L=10240 KV_BF8=1: context 1024: decode 66.6 tok/s
+EXIT_CODE 0
+LANE_DONE 2 14:40:16
+PHASEA_DONE 14:40:16

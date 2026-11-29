@@ -1,0 +1,9 @@
+== d1def 16:07:25 rc 0 load 0.95 1.08 1.29 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=10240 AB_N=8192 AB_REP=1 AB_MODES=e=,t=T AB_REF=/out/im/ref1.pt python pft_ab.py]
+AB round 0: e 6373, t 9467
+AB round 1: e 5440, t 5358
+AB e vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 151918 / 151918
+AB e: 5440 ms (1506 tok/s) runs [6373, 5440]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+AB t: 5358 ms (1529 tok/s) runs [9467, 5358]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 151918
+EXIT_CODE 0
+RESET4 16:08:28 rc 0 smoke 4/4

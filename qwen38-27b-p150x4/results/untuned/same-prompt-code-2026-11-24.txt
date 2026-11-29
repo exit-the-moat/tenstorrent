@@ -1,0 +1,14 @@
+2026-11-24 07:04:14 start
+READY mk-df4 in 212 s
+QC code0 think=0: tok/s after thinking [212.9, 212.5, 213.0] median 212.9; all tokens [213.3, 212.8, 213.4]; tokens 640 (think 1, answer 639); TTFT 0.143 s; 3 runs identical True
+QC code1 think=0: tok/s after thinking [184.4, 184.6, 184.6] median 184.6; all tokens [185.1, 185.4, 185.4]; tokens 482 (think 2, answer 480); TTFT 0.146 s; 3 runs identical True
+QC code2 think=0: tok/s after thinking [254.0, 254.1, 253.6] median 254.0; all tokens [255.1, 255.1, 254.6]; tokens 484 (think 2, answer 482); TTFT 0.142 s; 3 runs identical True
+QC sky think=0: tok/s after thinking [81.3, 81.0, 81.1] median 81.1; all tokens [85.8, 85.5, 85.6]; tokens 38 (think 2, answer 36); TTFT 0.141 s; 3 runs identical True
+QC_SUMMARY think=0: code per-prompt medians [212.9, 184.6, 254.0] -> median 212.9 tok/s after thinking
+QC code0 think=1: tok/s after thinking [None, None, None] median 0; all tokens [142.1, 142.1, 142.3]; tokens 3000 (think 3000, answer 0); TTFT 0.14 s; 3 runs identical True
+QC code1 think=1: tok/s after thinking [238.5, 237.8, 238.3] median 238.3; all tokens [145.4, 145.2, 145.3]; tokens 1104 (think 777, answer 327); TTFT 0.14 s; 3 runs identical True
+QC code2 think=1: tok/s after thinking [273.5, 272.9, 272.9] median 272.9; all tokens [161.4, 161.5, 160.4]; tokens 2893 (think 2499, answer 394); TTFT 0.143 s; 3 runs identical True
+QC sky think=1: tok/s after thinking [None, None, None] median 0; all tokens [111.5, 110.2, 110.9]; tokens 64 (think 64, answer 0); TTFT 0.142 s; 3 runs identical True
+QC_SUMMARY think=1: code per-prompt medians [0, 238.3, 272.9] -> median 238.3 tok/s after thinking
+stopped mk-df4
+2026-11-24 07:11:41 DONE reset rc=0 smoke 4/4; io=0

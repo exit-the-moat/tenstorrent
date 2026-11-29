@@ -1,0 +1,65 @@
+[
+ {
+  "streams": 4,
+  "steady_window_s": 2.706,
+  "steady_tokens": 1990,
+  "steady_total_tps": 735.4,
+  "steady_per_stream_tps": 183.85,
+  "aggregate_tps": 552.7,
+  "wall_s": 3.71,
+  "completion_tokens": [
+   512,
+   512,
+   512,
+   512
+  ],
+  "ttft_s": [
+   0.461,
+   0.833,
+   0.182,
+   0.647
+  ]
+ },
+ {
+  "streams": 4,
+  "steady_window_s": 2.711,
+  "steady_tokens": 1997,
+  "steady_total_tps": 736.6,
+  "steady_per_stream_tps": 184.16,
+  "aggregate_tps": 550.9,
+  "wall_s": 3.72,
+  "completion_tokens": [
+   512,
+   512,
+   512,
+   512
+  ],
+  "ttft_s": [
+   0.657,
+   0.184,
+   0.37,
+   0.84
+  ]
+ },
+ {
+  "streams": 4,
+  "steady_window_s": 2.702,
+  "steady_tokens": 1983,
+  "steady_total_tps": 733.8,
+  "steady_per_stream_tps": 183.44,
+  "aggregate_tps": 552.4,
+  "wall_s": 3.71,
+  "completion_tokens": [
+   512,
+   512,
+   512,
+   512
+  ],
+  "ttft_s": [
+   0.183,
+   0.369,
+   0.653,
+   0.839
+  ]
+ }
+]

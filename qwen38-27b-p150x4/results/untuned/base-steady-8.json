@@ -1,0 +1,89 @@
+[
+ {
+  "streams": 8,
+  "steady_window_s": 13.162,
+  "steady_tokens": 4025,
+  "steady_total_tps": 305.8,
+  "steady_per_stream_tps": 38.22,
+  "aggregate_tps": 268.8,
+  "wall_s": 15.24,
+  "completion_tokens": [
+   512,
+   512,
+   512,
+   512,
+   512,
+   512,
+   512,
+   512
+  ],
+  "ttft_s": [
+   0.767,
+   0.22,
+   0.541,
+   0.996,
+   1.223,
+   1.901,
+   1.675,
+   1.449
+  ]
+ },
+ {
+  "streams": 8,
+  "steady_window_s": 13.243,
+  "steady_tokens": 4025,
+  "steady_total_tps": 303.9,
+  "steady_per_stream_tps": 37.99,
+  "aggregate_tps": 267.5,
+  "wall_s": 15.31,
+  "completion_tokens": [
+   512,
+   512,
+   512,
+   512,
+   512,
+   512,
+   512,
+   512
+  ],
+  "ttft_s": [
+   0.222,
+   1.002,
+   0.775,
+   0.447,
+   1.227,
+   1.451,
+   1.673,
+   1.897
+  ]
+ },
+ {
+  "streams": 8,
+  "steady_window_s": 13.262,
+  "steady_tokens": 4025,
+  "steady_total_tps": 303.5,
+  "steady_per_stream_tps": 37.94,
+  "aggregate_tps": 267.1,
+  "wall_s": 15.33,
+  "completion_tokens": [
+   512,
+   512,
+   512,
+   512,
+   512,
+   512,
+   512,
+   512
+  ],
+  "ttft_s": [
+   0.222,
+   0.444,
+   0.995,
+   1.222,
+   1.445,
+   0.764,
+   1.671,
+   1.896
+  ]
+ }
+]

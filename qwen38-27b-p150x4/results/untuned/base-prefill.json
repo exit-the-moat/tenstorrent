@@ -1,0 +1,35 @@
+[
+ {
+  "size": 1024,
+  "prompt_tokens": 982,
+  "ttft_s": 0.222,
+  "prefill_tok_s_floor": 4417,
+  "all": [
+   0.222,
+   0.225,
+   0.221
+  ]
+ },
+ {
+  "size": 8192,
+  "prompt_tokens": 8150,
+  "ttft_s": 1.223,
+  "prefill_tok_s_floor": 6663,
+  "all": [
+   1.223,
+   1.223,
+   1.226
+  ]
+ },
+ {
+  "size": 32768,
+  "prompt_tokens": 32725,
+  "ttft_s": 5.362,
+  "prefill_tok_s_floor": 6103,
+  "all": [
+   5.362,
+   5.367,
+   5.362
+  ]
+ }
+]

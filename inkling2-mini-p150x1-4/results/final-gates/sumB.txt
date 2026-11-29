@@ -1,0 +1,103 @@
+START phaseB 14:41:04 merged 4a74d4b 
+== b1g 14:42:01 rc 0 load 3.18 2.46 1.29 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=4096 PG_REF=/out/golden/qfp32 PG_SETS=sky,gsm1k python pf_gate.py]
+PG sky envelope: hidden: 0 visits below the envelope; closest visit 13: 0.9971 vs limit 0.9970 [reported, not gated]; final 0.9980 >= 0.9970: OK [reported, not gated]
+PG sky (24 tokens): hidden PCC min 0.99705 (record 13), median 0.99957; raw logits PCC 0.98976; top-1 last 16 positions 16/16 (margin rule), raw 16/16: OK
+PG gsm1k envelope: hidden: 1 visits below the envelope (first visit 45: 0.9359 < 0.9387); closest visit 45: 0.9359 vs limit 0.9387; final 0.9379 >= 0.9365: OK [reported, not gated]
+PG gsm1k (1024 tokens): hidden PCC min 0.91619 (record 46), median 0.99188; raw logits PCC 0.95479; top-1 983/1024 (96.0 %, margin rule), raw 914/1024: BAD
+PG_RESULT scheme=1c chunk=2048: BAD
+EXIT_CODE 0
+== b2g 14:42:05 rc 0 load 3.18 2.46 1.29 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_RECAP=0 INK_L=4096 PG_REF=/out/golden/qfp32 PG_SETS=sky,gsm1k python pf_gate.py]
+PG sky envelope: hidden: 0 visits below the envelope; closest visit 26: 0.9975 vs limit 0.9970 [reported, not gated]; final 0.9978 >= 0.9970: OK [reported, not gated]
+PG sky (24 tokens): hidden PCC min 0.99747 (record 26), median 0.99955; raw logits PCC 0.99003; top-1 last 16 positions 16/16 (margin rule), raw 16/16: OK
+PG gsm1k envelope: hidden: 2 visits below the envelope (first visit 44: 0.9452 < 0.9459); closest visit 45: 0.9351 vs limit 0.9387; final 0.9375 >= 0.9365: OK [reported, not gated]
+PG gsm1k (1024 tokens): hidden PCC min 0.91473 (record 46), median 0.99105; raw logits PCC 0.95209; top-1 985/1024 (96.2 %, margin rule), raw 909/1024: BAD
+PG_RESULT scheme=ep chunk=2048: BAD
+EXIT_CODE 0
+== b1gk 14:42:55 rc 0 load 3.40 2.60 1.40 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_K1RG=1 INK_PF_RECAP=0 INK_L=4096 PG_REF=/out/golden/qfp32 PG_SETS=sky,gsm1k python pf_gate.py]
+PG sky envelope: hidden: 0 visits below the envelope; closest visit 13: 0.9979 vs limit 0.9970 [reported, not gated]; final 0.9973 >= 0.9970: OK [reported, not gated]
+PG sky (24 tokens): hidden PCC min 0.99732 (record 48), median 0.99955; raw logits PCC 0.98974; top-1 last 16 positions 16/16 (margin rule), raw 16/16: OK
+PG gsm1k envelope: hidden: 3 visits below the envelope (first visit 44: 0.9450 < 0.9459); closest visit 45: 0.9352 vs limit 0.9387; final 0.9365 >= 0.9365: BELOW [reported, not gated]
+PG gsm1k (1024 tokens): hidden PCC min 0.91243 (record 46), median 0.99172; raw logits PCC 0.94932; top-1 986/1024 (96.3 %, margin rule), raw 919/1024: BAD
+PG_RESULT scheme=1c chunk=2048: BAD
+EXIT_CODE 0
+== b2gk 14:42:57 rc 0 load 3.45 2.63 1.41 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF_OGATE=1 INK_PF_K1RG=1 INK_PF_RECAP=0 INK_L=4096 PG_REF=/out/golden/qfp32 PG_SETS=sky,gsm1k python pf_gate.py]
+PG sky envelope: hidden: 0 visits below the envelope; closest visit 45: 0.9986 vs limit 0.9970 [reported, not gated]; final 0.9984 >= 0.9970: OK [reported, not gated]
+PG sky position 15: ours top-2 [181130, 25] margin 0.0258; reference top-2 [181130, 13] margin 0.0000
+PG sky (24 tokens): hidden PCC min 0.99838 (record 48), median 0.99967; raw logits PCC 0.99033; top-1 last 16 positions 16/16 (margin rule), raw 15/16: OK
+PG gsm1k envelope: hidden: 2 visits below the envelope (first visit 44: 0.9457 < 0.9459); closest visit 45: 0.9344 vs limit 0.9387; final 0.9395 >= 0.9365: OK [reported, not gated]
+PG gsm1k (1024 tokens): hidden PCC min 0.92140 (record 46), median 0.99009; raw logits PCC 0.95181; top-1 992/1024 (96.9 %, margin rule), raw 924/1024: BAD
+PG_RESULT scheme=ep chunk=2048: BAD
+EXIT_CODE 0
+== b2sl 14:44:49 rc 0 load 4.54 3.28 1.79 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 SETUP=ep INK_L=4096 D=5 SRUN_REF=/out/spec_plain_ep2_bf8.json VTDIR=/w python spec_run.py lossless]
+SRUN setup ep (2 card(s)), d=5: traces captured
+SRUN sky: d=5 tokens/pass 2.48 (answer part 2.48), verify 33.45 ms, draft 6.42 ms, tok/s after thinking 61.2
+SRUN sky: 64 tokens, 27 passes, mean accepted 1.48 of 5: IDENTICAL; spec 58.1 tok/s vs plain 64.0
+SRUN code0: d=5 tokens/pass 2.64 (answer part 2.64), verify 33.82 ms, draft 6.44 ms, tok/s after thinking 64.1
+SRUN code0: 256 tokens, 97 passes, mean accepted 1.64 of 5: IDENTICAL; spec 64.0 tok/s vs plain 64.7
+SRUN code1: d=5 tokens/pass 2.66 (answer part 2.66), verify 33.71 ms, draft 6.42 ms, tok/s after thinking 65.5
+SRUN code1: 256 tokens, 97 passes, mean accepted 1.66 of 5: IDENTICAL; spec 64.9 tok/s vs plain 65.1
+SRUN code2: d=5 tokens/pass 3.07 (answer part 3.07), verify 33.84 ms, draft 6.40 ms, tok/s after thinking 75.6
+SRUN code2: 256 tokens, 84 passes, mean accepted 2.07 of 5: IDENTICAL; spec 74.9 tok/s vs plain 64.7
+SPEC_LOSSLESS setup=ep d=5: 4/4 identical -> OK
+SRUN_DONE lossless
+EXIT_CODE 0
+== b1sl 14:44:50 rc 0 load 4.54 3.28 1.79 final-tree cards 1 [SETUP=one D=4 SRUN_REF=/out/spec_plain_one_b8.json VTDIR=/w python spec_run.py lossless]
+SRUN setup one (1 card(s)), d=4: traces captured
+SRUN sky: d=4 tokens/pass 2.46 (answer part 2.46), verify 34.76 ms, draft 6.05 ms, tok/s after thinking 59.6
+SRUN sky: 64 tokens, 26 passes, mean accepted 1.46 of 4: IDENTICAL; spec 59.2 tok/s vs plain 59.9
+SRUN code0: d=4 tokens/pass 2.60 (answer part 2.60), verify 34.79 ms, draft 5.96 ms, tok/s after thinking 63.7
+SRUN code0: 256 tokens, 98 passes, mean accepted 1.60 of 4: IDENTICAL; spec 63.9 tok/s vs plain 60.0
+SRUN code1: d=4 tokens/pass 2.60 (answer part 2.60), verify 35.02 ms, draft 5.99 ms, tok/s after thinking 63.2
+SRUN code1: 256 tokens, 98 passes, mean accepted 1.60 of 4: IDENTICAL; spec 63.4 tok/s vs plain 60.5
+SRUN code2: d=4 tokens/pass 2.79 (answer part 2.79), verify 34.99 ms, draft 6.04 ms, tok/s after thinking 67.7
+SRUN code2: 256 tokens, 92 passes, mean accepted 1.79 of 4: IDENTICAL; spec 67.3 tok/s vs plain 60.1
+SPEC_LOSSLESS setup=one d=4: 4/4 identical -> OK
+SRUN_DONE lossless
+EXIT_CODE 0
+== b2gsm 14:50:52 rc 0 load 2.61 2.97 2.17 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF=1 python gsm_card.py /out/gsm60_ids.json 1024 im_ep2]
+GSM_SCORE 59/60  decode 68.53 tok/s
+EXIT_CODE 0
+== b1gsm 14:51:20 rc 0 load 2.53 2.92 2.17 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_PF=1 python gsm_card.py /out/gsm60_ids.json 1024 im_1c]
+GSM_SCORE 58/60  decode 60.25 tok/s
+EXIT_CODE 0
+== b2n32 14:52:10 rc 0 load 2.93 2.97 2.23 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_L=34816 NI_N=32768 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 32979 tokens, prefill 27.5 s (1201 tok/s), 527 tokens out
+NIAH_RESULT N=32979 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b1n32 14:52:44 rc 0 load 2.98 2.98 2.26 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_L=34816 NI_N=32768 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 32979 tokens, prefill 31.3 s (1053 tok/s), 537 tokens out
+NIAH_RESULT N=32979 scheme=1c: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b2n128 14:54:50 rc 0 load 2.77 3.09 2.41 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_L=133120 NI_N=131072 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 131283 tokens, prefill 96.8 s (1356 tok/s), 537 tokens out
+NIAH_RESULT N=131283 scheme=ep: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b2w32e 14:56:03 rc 0 load 2.48 2.93 2.40 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=34816 AB_N=32768 AB_REP=1 INK_TRACE_MB=1200 INK_PF_GBUCKET=4096 AB_MODES=e=R AB_SAVE=/out/im/w32_2.pt python pft_ab.py]
+AB round 0: e 19336
+AB round 1: e 17833
+AB e: 17833 ms (1837 tok/s) runs [19336, 17833]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 200010
+EXIT_CODE 0
+== b1n128 14:56:09 rc 0 load 2.52 2.93 2.41 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 PB_TRACED=1 INK_L=133120 NI_N=131072 NI_ALIGN=0 NI_GEN=1600 python pf_niah.py]
+NIAH prompt 131283 tokens, prefill 135.1 s (972 tok/s), 536 tokens out
+NIAH_RESULT N=131283 scheme=1c: 20/20 needles (vault + code), 20/20 codes anywhere
+EXIT_CODE 0
+== b2w32t 14:57:23 rc 0 load 2.22 2.75 2.38 final-tree cards 0,3 [INK_SCHEME=ep INK_TP=2 INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=34816 AB_N=32768 AB_REP=1 INK_TRACE_MB=1200 INK_PF_GBUCKET=4096 AB_MODES=t=R+T AB_REF=/out/im/w32_2.pt python pft_ab.py]
+AB round 0: t 23305
+AB round 1: t 16766
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 200010 / 200010
+AB t: 16766 ms (1954 tok/s) runs [23305, 16766]; logits PCC vs t 1.000000 max|d| 0.000e+00, top-1 200010
+EXIT_CODE 0
+LANE_DONE 2 14:57:23
+== b1w32e 14:57:36 rc 0 load 2.02 2.68 2.36 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=34816 AB_N=32768 AB_REP=1 INK_TRACE_MB=1200 INK_PF_GBUCKET=4096 AB_MODES=e= AB_SAVE=/out/im/w32_1.pt python pft_ab.py]
+AB round 0: e 25717
+AB round 1: e 24722
+AB e: 24722 ms (1325 tok/s) runs [25717, 24722]; logits PCC vs e 1.000000 max|d| 0.000e+00, top-1 200010
+EXIT_CODE 0
+== b1w32t 14:59:07 rc 0 load 1.29 2.28 2.25 final-tree cards 1 [INK_PF_PFG=1 INK_PF_CHUNK=2048 INK_PF_RECAP=0 INK_L=34816 AB_N=32768 AB_REP=1 INK_TRACE_MB=1200 INK_PF_GBUCKET=4096 AB_MODES=t=T AB_REF=/out/im/w32_1.pt python pft_ab.py]
+AB round 0: t 31850
+AB round 1: t 24279
+AB t vs ref e: PCC 1.000000 max|d| 0.000e+00 top-1 200010 / 200010
+AB t: 24279 ms (1350 tok/s) runs [31850, 24279]; logits PCC vs t 1.000000 max|d| 0.000e+00, top-1 200010
+EXIT_CODE 0
+LANE_DONE 1 14:59:07
+PHASEB_DONE 14:59:07

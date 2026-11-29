@@ -10,6 +10,36 @@ Every number in a video comes from the code and the `results/` data in this repo
 - Hugging Face: [exit-the-moat](https://huggingface.co/exit-the-moat) (converted weights)
 - Patreon: [Exit the Moat](https://patreon.com/Exitthemoat) (support the channel)
 
+## Episode 5 in numbers: Qwen 3.8 27B and Inkling-2-Mini on 1, 2 and 4 Tenstorrent p150a
+
+Two models on more cards, 24-28 November 2026, each spread over the cards as one model (tensor parallel for Qwen,
+expert parallel for Inkling; no copies). Qwen3.8-27B with DFlash2 speculative decoding, tuned for four cards:
+[`qwen38-27b-p150x4/`](qwen38-27b-p150x4). Inkling-2-Mini (26.4 B parameters, 3.4 B active, a looped MoE) ported to
+the cards, on 1, 2 and 4 of them: [`inkling2-mini-p150x1-4/`](inkling2-mini-p150x1-4). Time to first token and decode
+speed are separate numbers; details, method, gates and the commands in the two folders.
+
+| Qwen3.8-27B, DFlash2 | 4 x p150a |
+|---|---|
+| 1 stream, total while decoding (`steady.py`) / on 8 code prompts | **246.2** / **251.9** tok/s |
+| 4 / 8 streams at once, total while all decode | **735.4** / **995.7** tok/s |
+| prefill 8k / 32k | 7,384 / 6,788 tok/s (the final decode configuration: 7,283 / 6,725) |
+| context | 262,144 tokens for each of 8 streams; needle at 250,000 tokens 3/3 |
+| GSM8K (60) at 1 / 4 / 8 workers, needle in a haystack to 128k | 60 / 60 / 60, 9/9 |
+
+| Inkling-2-Mini | 1 x p150a | 2 x p150a | 4 x p150a |
+|---|---|---|---|
+| plain decode, 3 code prompts | 71.0 tok/s | 80.8 | 75.7 |
+| speculative decode (DSpark, lossless), same prompts | **90.7** | **98.8** | **118.0** |
+| 8 streams at once, total while all decode | 187.2 | 214.0 | 255.2 |
+| prefill 8k | **1,773** tok/s | **2,401** | **2,626** |
+| time to first token, 128k prompt | 135.1 s | 96.8 s | 195.6 s |
+| longest prompt that runs (full length) | 262,144 tokens | 786,432 | **1,048,576** |
+| 20 needles in that prompt | 20/20 | 8/20 | 20/20 |
+| GSM8K (60) | 58 | 59 | 58 |
+
+On the same three code prompts, Qwen on 4 cards does 266.8 tok/s for one stream and 1,064.3 in total for 8. The
+Inkling needle drops on 1 and 2 cards are not explained yet (4 cards find all 20 at 1M, so the model can do it).
+
 ## Episode 4 in numbers: Wan 2.2 and LTX-2.5 on 2 Tenstorrent p150a
 
 Video clips with the open-weights video models, everything on the two cards (text encoder, diffusion transformer, VAE),
@@ -141,6 +171,7 @@ optimization.
 
 | # | Topic | Folder |
 |---|---|---|
+| 5 | Qwen vs Inkling on 1, 2 and 4 Tenstorrent p150 Blackhole cards (Qwen 3.8 27B with DFlash2 tuned for 4 cards; Inkling-2-Mini ported, prefill, speculative decoding, 1M context) | [`qwen38-27b-p150x4/`](qwen38-27b-p150x4) · [`inkling2-mini-p150x1-4/`](inkling2-mini-p150x1-4) |
 | 4 | Wan 2.2 and LTX 2.5 on 2 Tenstorrent p150 Blackhole: The Motion Picture (text-to-video, image-to-video, distilled models, video with sound) | [`wan22-a14b-p150x2/`](wan22-a14b-p150x2) · [`ltx25-p150x2/`](ltx25-p150x2) · video: [YouTube](https://youtu.be/JnCu-uGYe9A) |
 | 3 | Episode 3 · Qwen-Image-2512 on 2 Tenstorrent Blackholes: THE RENDER SPRINT (full-HD pictures on 1 and 2 p150a, four ways to split the work, the music-video prompts) | [`qwen-image-2512-p150x2/`](qwen-image-2512-p150x2) · video: [YouTube](https://youtu.be/pllVxuibc_g) |
 | 2 | Qwen 3.8 27B on 2 Tenstorrent p150: optimization results (DFlash2 on 1 and 2 cards, one switch per setup; follow-up 12 Nov: 4 parallel chats, 459 tok/s total) | [`qwen38-27b-p150-dflash2/`](qwen38-27b-p150-dflash2) · video: [YouTube](https://youtu.be/TFR_2J9H__Q) |

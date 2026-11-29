@@ -1,0 +1,74 @@
+[
+ {
+  "length": 8192,
+  "depth": 10,
+  "code": 439563,
+  "answer": "439563",
+  "pass": true,
+  "prompt_tokens": 8052
+ },
+ {
+  "length": 8192,
+  "depth": 50,
+  "code": 258176,
+  "answer": "258176",
+  "pass": true,
+  "prompt_tokens": 8052
+ },
+ {
+  "length": 8192,
+  "depth": 90,
+  "code": 514002,
+  "answer": "514002",
+  "pass": true,
+  "prompt_tokens": 8052
+ },
+ {
+  "length": 32768,
+  "depth": 10,
+  "code": 782554,
+  "answer": "782554",
+  "pass": true,
+  "prompt_tokens": 32628
+ },
+ {
+  "length": 32768,
+  "depth": 50,
+  "code": 150631,
+  "answer": "150631",
+  "pass": true,
+  "prompt_tokens": 32628
+ },
+ {
+  "length": 32768,
+  "depth": 90,
+  "code": 175954,
+  "answer": "175954",
+  "pass": true,
+  "prompt_tokens": 32628
+ },
+ {
+  "length": 131072,
+  "depth": 10,
+  "code": 961168,
+  "answer": "961168",
+  "pass": true,
+  "prompt_tokens": 130932
+ },
+ {
+  "length": 131072,
+  "depth": 50,
+  "code": 661913,
+  "answer": "661913",
+  "pass": true,
+  "prompt_tokens": 130932
+ },
+ {
+  "length": 131072,
+  "depth": 90,
+  "code": 198702,
+  "answer": "198702",
+  "pass": true,
+  "prompt_tokens": 130932
+ }
+]

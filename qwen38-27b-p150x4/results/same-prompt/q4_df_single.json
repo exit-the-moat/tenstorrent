@@ -1,0 +1,118 @@
+{
+ "code0": [
+  {
+   "t0": 1795796415.6011775,
+   "ttft": 0.1081,
+   "n": 640,
+   "t_first": 1795796415.709255,
+   "t_last": 1795796418.1021569,
+   "tps": 267.04,
+   "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If the string contains a timezone indicator (Z or offset), the returned\n    datetime will be timezone-aware. Otherwise, it will be naive.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed as a valid ISO 8601 date.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for Python's fromisoformat\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-06-15\")\n        assert result.year == 2023\n        assert result.month == 6\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is None\n    \n    def test_datetime_without_timezone(self):\n        \"\"\"Test parsing a datetime string without timezone.\"\"\"\n        result = parse_iso8601(\"2023-06-15T14:30:45\")\n        assert result.year == 2023\n        assert result.month == 6\n        assert result.day == 15\n        assert result.hour == 14\n        assert result.minute == 30\n        assert result.second == 45\n        assert result.tzinfo is None\n    \n    def test_datetime_with_zulu_time(self):\n        \"\"\"Test parsing"
+  },
+  {
+   "t0": 1795796418.1024127,
+   "ttft": 0.108,
+   "n": 640,
+   "t_first": 1795796418.210386,
+   "t_last": 1795796420.6055448,
+   "tps": 266.79,
+   "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If the string contains a timezone indicator (Z or offset), the returned\n    datetime will be timezone-aware. Otherwise, it will be naive.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed as a valid ISO 8601 date.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for Python's fromisoformat\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-06-15\")\n        assert result.year == 2023\n        assert result.month == 6\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is None\n    \n    def test_datetime_without_timezone(self):\n        \"\"\"Test parsing a datetime string without timezone.\"\"\"\n        result = parse_iso8601(\"2023-06-15T14:30:45\")\n        assert result.year == 2023\n        assert result.month == 6\n        assert result.day == 15\n        assert result.hour == 14\n        assert result.minute == 30\n        assert result.second == 45\n        assert result.tzinfo is None\n    \n    def test_datetime_with_zulu_time(self):\n        \"\"\"Test parsing"
+  },
+  {
+   "t0": 1795796420.6057792,
+   "ttft": 0.1112,
+   "n": 640,
+   "t_first": 1795796420.717004,
+   "t_last": 1795796423.1155727,
+   "tps": 266.41,
+   "text": "```python\nfrom datetime import datetime, timezone\nimport pytest\n\n\ndef parse_iso8601(date_string: str) -> datetime:\n    \"\"\"\n    Parse an ISO 8601 date string and return a datetime object.\n    \n    Supports common ISO 8601 formats including:\n    - YYYY-MM-DD\n    - YYYY-MM-DDTHH:MM:SS\n    - YYYY-MM-DDTHH:MM:SSZ\n    - YYYY-MM-DDTHH:MM:SS+HH:MM\n    - YYYY-MM-DDTHH:MM:SS-HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss\n    - YYYY-MM-DDTHH:MM:SS.sssZ\n    - YYYY-MM-DDTHH:MM:SS.sss+HH:MM\n    - YYYY-MM-DDTHH:MM:SS.sss-HH:MM\n    \n    If the string contains a timezone indicator (Z or offset), the returned\n    datetime will be timezone-aware. Otherwise, it will be naive.\n    \n    Args:\n        date_string: An ISO 8601 formatted date string.\n        \n    Returns:\n        A datetime object representing the parsed date.\n        \n    Raises:\n        ValueError: If the date string cannot be parsed as a valid ISO 8601 date.\n    \"\"\"\n    # Handle 'Z' suffix by replacing with '+00:00' for Python's fromisoformat\n    if date_string.endswith('Z'):\n        date_string = date_string[:-1] + '+00:00'\n    \n    try:\n        return datetime.fromisoformat(date_string)\n    except ValueError as e:\n        raise ValueError(f\"Invalid ISO 8601 date string: {date_string}\") from e\n\n\nclass TestParseIso8601:\n    \"\"\"Unit tests for parse_iso8601 function.\"\"\"\n    \n    def test_date_only(self):\n        \"\"\"Test parsing a date-only string.\"\"\"\n        result = parse_iso8601(\"2023-06-15\")\n        assert result.year == 2023\n        assert result.month == 6\n        assert result.day == 15\n        assert result.hour == 0\n        assert result.minute == 0\n        assert result.second == 0\n        assert result.tzinfo is None\n    \n    def test_datetime_without_timezone(self):\n        \"\"\"Test parsing a datetime string without timezone.\"\"\"\n        result = parse_iso8601(\"2023-06-15T14:30:45\")\n        assert result.year == 2023\n        assert result.month == 6\n        assert result.day == 15\n        assert result.hour == 14\n        assert result.minute == 30\n        assert result.second == 45\n        assert result.tzinfo is None\n    \n    def test_datetime_with_zulu_time(self):\n        \"\"\"Test parsing"
+  }
+ ],
+ "code1": [
+  {
+   "t0": 1795796423.1158864,
+   "ttft": 0.1126,
+   "n": 474,
+   "t_first": 1795796423.2284553,
+   "t_last": 1795796425.2866342,
+   "tps": 229.81,
+   "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it is moved to the end (most recently used) and its value returned; otherwise `None` is returned.\n- **`put`**: If the key already exists, it is updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the `OrderedDict`) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** amortized: dictionary lookups, `move_to_end`, and `popitem` are all O(1) for `OrderedDict`."
+  },
+  {
+   "t0": 1795796425.2868617,
+   "ttft": 0.1126,
+   "n": 474,
+   "t_first": 1795796425.3995092,
+   "t_last": 1795796427.4536653,
+   "tps": 230.26,
+   "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it is moved to the end (most recently used) and its value returned; otherwise `None` is returned.\n- **`put`**: If the key already exists, it is updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the `OrderedDict`) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** amortized: dictionary lookups, `move_to_end`, and `popitem` are all O(1) for `OrderedDict`."
+  },
+  {
+   "t0": 1795796427.4539614,
+   "ttft": 0.1114,
+   "n": 474,
+   "t_first": 1795796427.5653489,
+   "t_last": 1795796429.6205637,
+   "tps": 230.15,
+   "text": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int):\n        self._capacity = capacity\n        self._cache = OrderedDict()\n        self._lock = threading.Lock()\n\n    def get(self, key) -> object:\n        \"\"\"Retrieve value for key. Returns None if key not found.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            # Move to end to mark as most recently used\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key, value) -> None:\n        \"\"\"Insert or update key-value pair. Evicts LRU item if at capacity.\"\"\"\n        with self._lock:\n            if key in self._cache:\n                # Update existing key and mark as most recently used\n                self._cache[key] = value\n                self._cache.move_to_end(key)\n            else:\n                # Evict least recently used item if at capacity\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False)\n                self._cache[key] = value\n```\n\n**Explanation:**\n\n- **`OrderedDict`** maintains insertion order and supports `move_to_end` in O(1), giving us LRU semantics without a manual doubly-linked list.\n- **`threading.Lock`** serializes access to the cache, making `get` and `put` thread-safe.\n- **`get`**: If the key exists, it is moved to the end (most recently used) and its value returned; otherwise `None` is returned.\n- **`put`**: If the key already exists, it is updated and moved to the end. If the cache is at capacity and the key is new, the least recently used item (first in the `OrderedDict`) is evicted via `popitem(last=False)`.\n- All operations are **O(1)** amortized: dictionary lookups, `move_to_end`, and `popitem` are all O(1) for `OrderedDict`."
+  }
+ ],
+ "code2": [
+  {
+   "t0": 1795796429.621247,
+   "ttft": 0.112,
+   "n": 472,
+   "t_first": 1795796429.7332218,
+   "t_last": 1795796431.2213628,
+   "tps": 316.5,
+   "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+  },
+  {
+   "t0": 1795796431.2215924,
+   "ttft": 0.1114,
+   "n": 472,
+   "t_first": 1795796431.3330219,
+   "t_last": 1795796432.8205862,
+   "tps": 316.62,
+   "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+  },
+  {
+   "t0": 1795796432.8208601,
+   "ttft": 0.1115,
+   "n": 472,
+   "t_first": 1795796432.9323406,
+   "t_last": 1795796434.4131575,
+   "tps": 318.07,
+   "text": "```c\n#include <stdio.h>\n\nstruct Node {\n    int data;\n    struct Node *next;\n};\n\nstruct Node *reverseList(struct Node *head) {\n    struct Node *prev = NULL;\n    struct Node *current = head;\n    struct Node *next = NULL;\n\n    while (current != NULL) {\n        next = current->next;\n        current->next = prev;\n        prev = current;\n        current = next;\n    }\n\n    return prev;\n}\n\nvoid printList(struct Node *head) {\n    while (head != NULL) {\n        printf(\"%d\", head->data);\n        if (head->next != NULL) {\n            printf(\" -> \");\n        }\n        head = head->next;\n    }\n    printf(\"\\n\");\n}\n\nint main() {\n    // Create a linked list: 1 -> 2 -> 3 -> 4 -> 5\n    struct Node *head = (struct Node *)malloc(sizeof(struct Node));\n    head->data = 1;\n    head->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->data = 2;\n    head->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->data = 3;\n    head->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->data = 4;\n    head->next->next->next->next = (struct Node *)malloc(sizeof(struct Node));\n    head->next->next->next->next->data = 5;\n    head->next->next->next->next->next = NULL;\n\n    printf(\"Original list: \");\n    printList(head);\n\n    head = reverseList(head);\n\n    printf(\"Reversed list: \");\n    printList(head);\n\n    // Free memory\n    struct Node *current = head;\n    while (current != NULL) {\n        struct Node *temp = current;\n        current = current->next;\n        free(temp);\n    }\n\n    return 0;\n}\n```"
+  }
+ ],
+ "sky": [
+  {
+   "t0": 1795796434.4134448,
+   "ttft": 0.1131,
+   "n": 38,
+   "t_first": 1795796434.5265803,
+   "t_last": 1795796434.8938982,
+   "tps": 100.73,
+   "text": "The sky appears blue because molecules in the atmosphere scatter shorter, higher-energy wavelengths of sunlight (like blue and violet) more effectively than longer wavelengths, a phenomenon known as Rayleigh scattering."
+  },
+  {
+   "t0": 1795796434.894139,
+   "ttft": 0.1121,
+   "n": 38,
+   "t_first": 1795796435.0062675,
+   "t_last": 1795796435.3693726,
+   "tps": 101.9,
+   "text": "The sky appears blue because molecules in the atmosphere scatter shorter, higher-energy wavelengths of sunlight (like blue and violet) more effectively than longer wavelengths, a phenomenon known as Rayleigh scattering."
+  },
+  {
+   "t0": 1795796435.3696146,
+   "ttft": 0.112,
+   "n": 38,
+   "t_first": 1795796435.4815805,
+   "t_last": 1795796435.8471217,
+   "tps": 101.22,
+   "text": "The sky appears blue because molecules in the atmosphere scatter shorter, higher-energy wavelengths of sunlight (like blue and violet) more effectively than longer wavelengths, a phenomenon known as Rayleigh scattering."
+  }
+ ]
+}

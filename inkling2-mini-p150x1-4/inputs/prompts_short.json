@@ -1,0 +1,26 @@
+[
+ {
+  "name": "sky",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Explain in one sentence why the sky is usually blue."
+   }
+  ],
+  "effort": "none"
+ },
+ {
+  "name": "gsm_natalia",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. How many clips did Natalia sell altogether in April and May? Answer with the number only."
+   }
+  ],
+  "effort": "none"
+ },
+ {
+  "name": "raw_paris",
+  "text": "The capital of France is"
+ }
+]

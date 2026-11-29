@@ -1,0 +1,26 @@
+[
+ {
+  "length": 250000,
+  "depth": 10,
+  "code": 439563,
+  "answer": "439563",
+  "pass": true,
+  "prompt_tokens": 249859
+ },
+ {
+  "length": 250000,
+  "depth": 50,
+  "code": 258176,
+  "answer": "258176",
+  "pass": true,
+  "prompt_tokens": 249860
+ },
+ {
+  "length": 250000,
+  "depth": 90,
+  "code": 514002,
+  "answer": "514002",
+  "pass": true,
+  "prompt_tokens": 249860
+ }
+]

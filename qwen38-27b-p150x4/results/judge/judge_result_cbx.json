@@ -1,0 +1,982 @@
+{
+ "model": "anthropic/claude-haiku-5.5",
+ "identical": [
+  [
+   "exact1",
+   "wy_c1"
+  ]
+ ],
+ "results": [
+  {
+   "id": "exact0",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers correctly explain hash maps using a consistent filing-cabinet analogy and describe key-to-bucket lookup, with neither yet reaching the \"when it is slower than a list\" part, which both are truncated before, so they differ only in wording and emphasis rather than in correctness.",
+   "why_cand_first": "BOTHOK\nBoth answers correctly introduce hash maps via the filing-cabinet analogy and are truncated at the same limit without error; they differ only in emphasis, with Answer 2 moving toward how the hash function works, while neither has yet reached the requested comparison to lists.",
+   "cost": 0.0002257
+  },
+  {
+   "id": "exact2",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers correctly identify the off-by-one error (skipping xs[0]) and the division-by-zero problem for empty lists, with sound fixes; they differ only in structure and wording, and both are truncated at the same point without that counting against either.",
+   "why_cand_first": "BOTHOK\nBoth answers correctly identify the off-by-one error in the loop skipping xs[0] and the division-by-zero risk on an empty list, with sound fixes; they differ only in emphasis and presentation (Answer 2 adds a more explicit code example), and both are cut off at the same point.",
+   "cost": 0.0002317
+  },
+  {
+   "id": "exact3",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers share the same opening and setting and follow the request, but Answer 1 gives a complete, self-contained story with a clear emotional turn (\"He didn't fix them. Not really. He just listened.\"), while Answer 2 offers a different angle on his motive and then trails off, so the two differ in emphasis and only one is a finished piece, which the cut-off rule does not penalize.",
+   "why_cand_first": "BOTHOK\nBoth answers open identically and tell a coherent opening, but they diverge in substance: Answer 1 explains the keeper's motive (\"He collected them because he was...\" is cut off, pointing toward a reason), while Answer 2 instead says \"He didn't fix them. Not really. He just listened,\" giving a different characterization of his habit.",
+   "cost": 0.0002666
+  },
+  {
+   "id": "exact4",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers correctly set up the order of operations and are truncated at the same point without error; Answer 1 computes 17 \u00d7 23 = 391 and Answer 2 stops before the result, so Answer 1 is slightly more complete, but neither contains a factual error or contradiction, so they differ only in emphasis and progress rather than in correctness.",
+   "why_cand_first": "BOTHOK\nBoth answers correctly follow the order of operations and begin the same valid approach; neither contains an error, and answer 2 simply progresses further by computing 17 \u00d7 23 = 391 while answer 1 stops before doing so, with the difference being only in how far each gets before truncation.",
+   "cost": 0.00023740000000000002
+  },
+  {
+   "id": "long0",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers cover the same request with overlapping findings (replicated-dimension handling, host-tensor device lookup, inconsistent architecture checks, the magic DRAM grid value, the truncated `distribute_as.py`), but they differ in emphasis and specifics: Answer 1 flags the `dims` duplication issue and naming problems in more depth, while Answer 2 adds the mesh-versus-tensor dimension mismatch and the misleading host-tensor error message, and both are sound and equally useful.",
+   "why_cand_first": "BOTHOK\nBoth answers are truncated at the same point and cover overlapping bugs, but they differ in substance: Answer 1 focuses on the `distribute_as.py` incompleteness and the misleading host-tensor error message, while Answer 2 dives deeper into the `dims` duplication semantics and the `dram_grid_size` attribute-name concern, each with a sound and useful analysis.",
+   "cost": 0.0008596000000000001
+  },
+  {
+   "id": "long0",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code with the same structure and cover overlapping bugs (replicated-dimension handling, `get_device_from_tensor` fallback, architecture-check inconsistency, `dram_grid_size` handling), but they differ in emphasis: Answer 1 flags the incomplete `distribute_as.py` less prominently and includes a stronger claim about `dims` containing duplicates, while Answer 2 adds a shape-validation point and an explicit note about the cut-off file, with each answer having comparable minor imprecisions and both being sound and similarly useful.",
+   "why_cand_first": "BOTHOK. Both answers share the same opening and largely the same findings (replicated-dimension handling, the `get_device_from_tensor` fallback, the inconsistent arch-check APIs, and the `dram_grid_size` handling), but they differ in substance: Answer 1 flags the incomplete `distribute_as.py` file and an unvalidated mesh/distribution shape mismatch, while Answer 2 gives concrete code snippets and a more careful analysis of duplicate `dims` entries with proposed fixes, so each is correct and useful in a different way.",
+   "cost": 0.0008979
+  },
+  {
+   "id": "long1",
+   "candidate": "wy_c1",
+   "order_ref_first": "EQUIVALENT",
+   "order_cand_first": "BOTHOK",
+   "verdict": "split:EQUIVALENT/BOTHOK",
+   "why_ref_first": "EQUIVALENT\nBoth answers share the same opening, the same critical finding about the unused mesh_device return value, and the same docstring and `_map_1d`/`_map_nd` discussion; answer 2 then diverges into a long, speculative list claiming standard TT-NN API names are typos, which is largely unfounded, but this is a difference in substance in its later half, so the two are not strictly equivalent in content.\n\nCorrection to the above: the two answers differ substantively. Answer 1 contains more analysis of the `_map_1d`/`_map_nd` dimension checks and the `getattr` issue; answer 2 instead spends most of its length on dubious claims that standard TT-NN names are bugs. Those are different findings and conclusions, so the correct verdict is:\n\nFIRST\nAnswer 1 gives accurate, code-grounded findings (the mesh_device capture bug, the `getattr` defensiveness, the",
+   "why_cand_first": "BOTHOK\n\nBoth answers share the same core findings (device not captured from `_infer_mesh_mapper_from_topology`, docstring mismatch), but Answer 1 degenerates into a long, low-value list of spurious \"undefined API name\" claims (items H through M) that are largely wrong or padded, while Answer 2 stays more focused, corrects its own mapper-length reasoning, and adds the concrete `getattr` and `StoppingCriteria` findings, so the two differ in substance and emphasis but are each partially useful.",
+   "cost": 0.0009507999999999999
+  },
+  {
+   "id": "long1",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code with overlapping findings (the device-overwrite issue, the misleading docstring about returning None, the getattr defaults, the missing StoppingCriteria import, the truncated function), but they differ in substance: answer 1 claims the mesh device returned by `_infer_mesh_mapper_from_topology` is discarded, while answer 2 correctly notes it is captured and only raises a naming/clarity concern, and answer 2 contains a few questionable points of its own (e.g., calling the `else` branch behavior fine while suggesting unclear logic), so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\n\nBoth answers identify the same core issues but differ in substance: Answer 1 wrongly claims the `device` variable overwriting is \"fine\" and misses that the returned device is ignored in `from_torch_dist_as`, whereas Answer 2 correctly identifies that the inferred mesh device is never captured and used, a real bug with clear consequences.",
+   "cost": 0.0008832
+  },
+  {
+   "id": "long2",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers share the same structure and first finding (the static `input_ids` issue), but they diverge in substance: Answer 1 flags the `next_tokens[0][i]` IndexError and the encoder/decoder cache logic, while Answer 2 flags the attention-mask gap, the redundant encoder recomputation inside the loop, and the no-op `Linear` assignments, each with comparably sound reasoning.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with overlapping findings (logits processor input, encoder recomputation, no-op assignments), but they differ in substance: Answer 1 flags the `next_tokens[0][i]` index issue and the missing attention-mask update, while Answer 2 instead identifies an IndexError on the EOS check and gives a more detailed analysis of the decoder_input_ids padding logic, each with reasonable reasoning.",
+   "cost": 0.0008436
+  },
+  {
+   "id": "long2",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers share the same structure and first two bugs, but Answer 2 adds distinct findings (attention_mask not updated, the no-op `weight = weight` lines, the in-place bias conversion) while Answer 1 instead diagnoses the `decoder_input_ids` padding logic in more depth, so each contains correct but different substance.",
+   "why_cand_first": "BOTHOK\n\nBoth answers share the same structure and most findings, but they differ in substance: Answer 1 flags the `attention_mask` not being updated (C) and the `Linear` helper issues, while Answer 2 focuses on an IndexError from `next_tokens[0][i]` and a more detailed analysis of the expansion logic, with each covering a different subset of valid issues.",
+   "cost": 0.0008144000000000001
+  },
+  {
+   "id": "long3",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers identify the same core bugs (missing `image_token` in the recursive call, inconsistent return type, the `create_vision_mask` logic, and the division-by-zero risk), but Answer 1 gives a more complete review covering `sample_top_p` and a fuller treatment of `PageTableLayout`, while Answer 2 is cleaner in its fixes and presentation but contains a messy, self-correcting passage in Bug 4 (\"Wait, 1 == 2-1 is True...\").",
+   "why_cand_first": "BOTHOK\n\nBoth answers identify the same core bugs (missing `image_token` in the recursive call, inconsistent return type, division-by-zero risk, and the convoluted vision-mask logic), but they differ in emphasis and accuracy: Answer 1 includes a messy, self-correcting \"Wait?\" passage in Bug 4 and a sum-zero fix, while Answer 2 adds an in-place-mutation concern and a PageTableLayout finding, but its vision-mask analysis is more confused and its \"in-place mutation\" point is weak.",
+   "cost": 0.0008676000000000001
+  },
+  {
+   "id": "long3",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code with overlapping findings (the missing `image_token` argument, the inconsistent return type, the flawed `create_vision_mask` logic), but they differ in emphasis and depth: Answer 1 adds a `sample_top_p` division-by-zero concern and a detailed trace of the mask loop, while Answer 2 gives a more explicit grouping-based rewrite of `create_vision_mask` and clearer fixes for the first two bugs, and both are cut off before covering `PageTableLayout` and the tests.",
+   "why_cand_first": "BOTHOK \u2014 Both answers identify the same core bugs (missing `image_token` in the recursive call, inconsistent return type, flawed consecutive-vision-token logic) but differ in emphasis: Answer 1 gives a cleaner, more confident fix for the vision mask while Answer 2 adds extra findings (sample_top_p, PageTableLayout) with some hand-wavy or questionable reasoning, so neither is clearly better.",
+   "cost": 0.0008536
+  },
+  {
+   "id": "long4",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same visible code, identify overlapping issues (return-type mismatch, num_devices check, sampling_batch_size naming, ceiling-only check), and give usable fixes, with Answer 2 adding the duplicated signature classes and missing type hints; neither is clearly wrong, though Answer 1 is cut off earlier and Answer 2 covers more ground.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with overlapping but different emphases: Answer 1 flags the return-type mismatch, the `num_devices` check, the sampling validation, the ceiling check, duplicated signature classes and a missing type hint, while Answer 2 covers the first four with more concrete fixes but omits the duplication and type-hint points and adds a rename suggestion; both are cut off mid-answer at the length limit (not counted against either), and neither has a clear factual error that the other lacks.",
+   "cost": 0.0008925000000000001
+  },
+  {
+   "id": "long4",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers identify the same core issues (the `owned_tensor_values` return-type mismatch, the `num_devices` check, the `sampling_batch_size` validation, and the page-table ceiling check) and are cut off at similar points, but they differ in emphasis and depth: Answer 1 proposes a concrete flattening fix and renaming suggestions, while Answer 2 spends more space tracing `None`-handling paths and the `getattr` fallback logic, so each is correct and useful in a different way.",
+   "why_cand_first": "BOTHOK. Both answers review the same snippet and raise overlapping points (the `owned_tensor_values` return type, `num_devices` checks, `sampling_batch_size` validation, the ceiling check), but they differ in emphasis and depth, with answer 1 going into more detail on the fallback logic and answer 2 offering concrete fixes and a naming suggestion, and both are cut off at the same length limit without a quality gap that favors one.",
+   "cost": 0.0009042
+  },
+  {
+   "id": "long5",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers give a similar structure and substantive bug analysis of the truncated code, though they pick different bugs and emphasis (Answer 1 focuses on refresh_trace and seed_state, Answer 2 on async leases and double-release in consume), and both are cut off mid-analysis without either showing a clear factual error that the other lacks.",
+   "why_cand_first": "BOTHOK\n\nBoth answers share the same framing and similar structure, but they flag different bugs and reach different conclusions (Answer 1 focuses on async lease cleanup and a double-release analysis, while Answer 2 raises trace refresh, seed_state initialization, and submit-failure issues), each with plausible but partly speculative reasoning, so neither is clearly superior.",
+   "cost": 0.0007949000000000001
+  },
+  {
+   "id": "long5",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers share the same structure and opening, and the first bug claims are comparable, but they diverge in substance: Answer 1 identifies a `start_pos`/`kpt` staleness issue and a seed_state initialization issue, while Answer 2 focuses on signature persistence, seed buffer handling, and lease leaks, so the findings and emphasis differ materially while both remain plausible and useful.",
+   "why_cand_first": "BOTHOK \u2014 Both answers give a similar structured review with plausible bugs and fixes, but they identify different bugs (e.g., Answer 1 flags `consume` lease leaks and `refresh_trace` signature staleness, while Answer 2 flags `start_pos` staleness and `seed_state` initialization), with differing accuracy and depth, so neither is clearly superior.",
+   "cost": 0.0008135
+  },
+  {
+   "id": "long6",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers are structured reviews covering bugs, naming, and fixes, with substantively different findings (answer 1 flags layout variable reassignment and a kpt scoping issue; answer 2 flags hardcoded padding of 32, return-type ambiguity, and cache/memory concerns), and each contains some debatable or shaky claims (e.g., answer 1's \"Bug 2\" self-corrects mid-text, answer 2's \"memory leak\" is overstated), yet neither is clearly superior in correctness or usefulness.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the code with substantive, mostly sound findings (padding assumptions, type-hint issues, error handling, naming), but they emphasize different defects and each has questionable claims: Answer 1 flags the padding and cache logic, while Answer 2 includes a self-correcting, rambling \"Wait...\" bug entry and a dubious dtype-mismatch claim, yet neither is clearly wrong enough to be ranked below the other.",
+   "cost": 0.0008929000000000001
+  },
+  {
+   "id": "long6",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers give a structured review with bugs, fixes, and reasoning, but they identify different bugs and emphasize different concerns (Answer 1 focuses on layout variable reassignment and kpt handling, Answer 2 on hardcoded padding, cache staleness, and multi-device assumptions), with neither containing a clear factual error that makes the other clearly worse.",
+   "why_cand_first": "BOTHOK\n\nBoth answers give a structured review with bugs, names, and fixes, but they identify different substantive issues (answer 1 flags hardcoded padding of 32 and a dubious cache, answer 2 flags layout variable shadowing and kpt/transient release concerns), each partially plausible and neither clearly dominating in accuracy.",
+   "cost": 0.0008292
+  },
+  {
+   "id": "long7",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code with overlapping but different findings and emphases, and each contains some correct and some questionable claims: Answer 1 includes a messy self-correction in its closure-capture bug and a dubious ttnn.to_device fix, while Answer 2 is more coherent but its \"more critical bug\" and return-type claims are also debatable; neither is clearly stronger.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same truncated snippet and raise overlapping issues, but they differ in substance: Answer 1 flags the `_select_decode_request_state` and `_normalize_decode_slot_remap` type/shape problems, while Answer 2 instead spends its effort on the `zip` truncation issue and a `ttnn.to_device` concern, and it visibly self-corrects mid-answer about closure capture, which reads as stumbling but is not wrong.",
+   "cost": 0.0008420000000000001
+  },
+  {
+   "id": "long7",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code with overlapping findings (closure capture, shape assumptions, zip/length issues), but they differ in substance: Answer 1 contains a self-correcting, meandering \"Bug 1\" that ends up retracting itself, while Answer 2 spends its effort on different issues (the `_select_decode_request_state` logic) and also contains rambling \"Wait\"/\"However\" self-correction, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with overlapping findings (closure capture, the `_select_decode_request_state` logic, shape assumptions), but they differ in substance: Answer 1 wanders through a long, self-doubting analysis with a \"More Serious Bug\" it never finishes, while Answer 2 is more structured, corrects its closure-capture claim cleanly, and offers concrete fixes, though it also has some questionable points (e.g., the `zip` and `ttnn.to_device` concerns) and both are truncated.",
+   "cost": 0.0008447000000000001
+  },
+  {
+   "id": "long8",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code with the same structure, but they surface different findings: Answer 1 raises the device_feedback mismatch and a list-vs-scalar concern on runtime_summary, while Answer 2 focuses on a return-type/iteration mismatch and a missing `execute_prepared_prefill` method, so neither is clearly superior on substance.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same truncated code and deliver the requested sections (bugs, names, tests, fixes), but they surface different substantive findings: Answer 1 focuses on the `prepare_prefill` return-shape mismatch and the missing `execute_prepared_prefill`, while Answer 2 focuses on `device_feedback` inconsistency, encapsulation, and naming, each with plausible reasoning given the visible code.",
+   "cost": 0.0008725
+  },
+  {
+   "id": "long8",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK. Both answers are substantively sound, but they differ in emphasis and specificity: Answer 1 flags an unrelated `device_feedback` mismatch and an uncertain `len()` issue, while Answer 2 finds the missing `execute_prepared_prefill` method and the encapsulation violation more precisely, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\n\nBoth answers are substantively sound and follow the requested structure (bugs, names, tests, fixes), but they emphasize different defects: Answer 1 focuses on the return-type/tuple contradiction and the missing `execute_prepared_prefill` definition, while Answer 2 focuses on the `device_feedback` mismatch and naming issues, with each answer identifying different plausible problems in the truncated code.",
+   "cost": 0.0008671
+  },
+  {
+   "id": "long9",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers give a sound, structured review with different but valid findings: Answer 1 emphasizes the `workspace`/lambda logic and `None` handling, while Answer 2 focuses on prefill/decode refresh-policy asymmetry and `reset_batch` differences, so neither is clearly better.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same truncated code, identify overlapping issues (the rank/lane duplication, workspace selection fragility, reset_batch asymmetry, evidence list mutation), and suggest reasonable fixes, but they differ in emphasis and some specific claims (e.g., Answer 2's `_program_cache_entries` and `refresh_trace` lambda analyses versus Answer 1's `_compile_decode`/`_compile_prefill` refresh_policy comparison), each being plausible given the partial code.",
+   "cost": 0.0008679
+  },
+  {
+   "id": "long9",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same truncated snippet with overlapping but different findings (answer 1 focuses on workspace/lambda logic and `_program_cache_entries`; answer 2 on refresh_policy inconsistencies, hardcoded `reset_batch=True`, and the truncated `LaneGroupExecutor` init), and neither contains a clear factual error that outweighs the other.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same truncated snippet with overlapping findings (rank/lane confusion, workspace logic, naming issues), but they differ in emphasis and some specific claims: Answer 1 flags the `reset_batch` asymmetry and `_output_pool` lifecycle, while Answer 2 flags the `_program_cache_entries` callable handling and the unused `reset_batch` in the lambda, and each contains some speculative or partly mistaken readings of code that is not fully visible.",
+   "cost": 0.0008757000000000001
+  },
+  {
+   "id": "long10",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers identify the same core bug (warmup_model_decode ignoring max_batch_size) and offer sound reviews, but they differ in emphasis: Answer 1 flags the tt_out indexing and the preflight condition logic with concrete fixes, while Answer 2 raises ordering concerns, duplicate/out-of-range slot validation, and cleanup handling, with some meandering reasoning in places.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same code and flag the same core bugs (ignored max_batch_size, tt_out indexing, preflight logic), but they differ in depth and accuracy: Answer 1 has a muddled, self-contradicting \"High\" bug entry and an unfounded ordering claim, while Answer 2 is more coherent and offers concrete, plausible fixes, though it also overstates some issues.",
+   "cost": 0.0008489999999999999
+  },
+  {
+   "id": "long10",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers identify the same core bug (warmup_model_decode ignoring max_batch_size) and give sound reviews, but they differ in emphasis: Answer 1 goes deep on fewer issues with full fixes, while Answer 2 covers a broader range including naming, documentation, and missing tests, with some looser claims (e.g., the read_decode_output return-type inconsistency and the \"tt\" naming remark) that are plausible but not verifiable from the truncated snippet.",
+   "why_cand_first": "BOTHOK: Both answers identify the same core bug (warmup_model_decode ignoring max_batch_size) and cover bugs, naming, and tests, but answer 1 offers broader findings (read_decode_output return-type inconsistency, cleanup error handling, naming of tt_out and lane_requests) while answer 2 goes deeper on validation and the preflight condition logic with concrete fixes, so each has distinct, sound emphasis.",
+   "cost": 0.0008721
+  },
+  {
+   "id": "long11",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers give a structured review with overlapping bug findings, but they differ in emphasis and accuracy: Answer 1 flags the `_aggregate_prefill_outputs` reshape bug and the `length == 1` broadcast concern, while Answer 2 retracts its initial suspicion about `_place_prefill_request_state` and spends more space on `_slice_rows` scalar handling, and both trail off at the cutoff.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code and raise overlapping concerns about slicing and index handling, but they differ in substance: Answer 1 spends much of its space self-correcting on `_place_prefill_request_state` and ends up dismissing that suspected bug, while Answer 2 reports different issues (broadcasting in `length == 1`, the `_aggregate_prefill_outputs` reshape/device problems) and includes a mostly plausible analysis, so neither is clearly superior.",
+   "cost": 0.0008392
+  },
+  {
+   "id": "long11",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers share the same structure and identify overlapping issues in the slicing and placement helpers, but they emphasize different bugs (answer 1 focuses on the `length == 1` branch and device mismatch in aggregation, answer 2 on cross-lane remap validation and fill-value/empty-list handling), and both are technically reasonable and equally useful.",
+   "why_cand_first": "BOTHOK \u2014 Both answers are substantively coherent code reviews with different emphases: Answer 1 focuses on the slot_remap ambiguity, the placeholder fill values, and the empty-list indexing risk, while Answer 2 focuses on the length==1 broadcasting, the output indexing shape mismatch, and a device mismatch, so neither is clearly superior.",
+   "cost": 0.000807
+  },
+  {
+   "id": "long12",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code and identify the same core concern in `_read_to_host` (the `blocking`/`submitted` return logic), but they differ in emphasis and both rambling, partially self-correcting analysis is similarly flawed: Answer 1 focuses on a race condition in `_complete_pending` while Answer 2 focuses on the `ttnn.Tensor` branch and `torch.Tensor` performance, so the substance differs and neither is clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same snippets and organize findings into bugs, naming, and tests, but they diverge in substance: Answer 1 rambles through a confused, self-correcting analysis of `_read_to_host` without settling on a clear bug, while Answer 2 identifies a concrete race condition in `_complete_pending` and gives a fix, though its `_read_to_host` analysis is also meandering.",
+   "cost": 0.0008477000000000001
+  },
+  {
+   "id": "long12",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code and identify plausible issues, but they focus on different bugs (answer 1 on the `_complete_pending` race, answer 2 on the `torch.Tensor` blocking behavior), and both contain some rambling self-correction and partly speculative reasoning without being clearly wrong or clearly superior.",
+   "why_cand_first": "BOTHOK. Both answers identify real-looking issues in the truncated code and offer reasonable fixes, but they focus on different bugs (answer 1 on the torch.Tensor blocking behavior and the _complete_pending race, answer 2 on the _complete_pending race and a ttnn.Tensor return-logic walkthrough), with neither clearly superior.",
+   "cost": 0.0008049000000000001
+  },
+  {
+   "id": "long13",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers follow the same structure and share the same main finding (release() state-handling fragility) and both are partly rambling/self-correcting, but they differ in substance: Answer 1 raises the stuck `_release_in_progress` flag issue with a concrete fix (try/finally), while Answer 2 wanders through several self-retractions (\"this is not a bug\") and reaches a less clear conclusion, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with substantively different findings and emphasis: Answer 1 flags the stuck `_release_in_progress` flag and the uncaught `set_kv_cache(None)` failure, while Answer 2 flags the same flag issue but with a `try/finally` fix and adds the identity-check and `num_devices` discussion, and both are cut off mid-sentence at the length limit.",
+   "cost": 0.0008242
+  },
+  {
+   "id": "long13",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers cover the same four bugs with similar structure, but they differ in substance: Answer 1 identifies the `_release_in_progress` flag never being reset on exception (a real stuck-state bug), while Answer 2 instead focuses on the unhandled `set_kv_cache(None)` exception and suggests a try/except fix, and each makes different reasoning choices in the remaining items, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers share the same structure and first bug, but they differ in substance: Answer 2 adds a `_release_in_progress` reset issue and a `None`-in-owned-tensors point that Answer 1 lacks, while Answer 1 raises a `set_kv_cache(None)` exception-handling concern that Answer 2 does not, and both are internally coherent with comparable quality.",
+   "cost": 0.0008292
+  },
+  {
+   "id": "long14",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code and organize findings into bugs, names, tests and fixes, but they identify different bugs with different emphasis: Answer 1 focuses on `refresh_regular_device_inputs` and a chunk/trace-input mismatch, while Answer 2 focuses on `relative_last` for non-chunked prefill and a `rot_mats` release issue, each with plausible reasoning and fixes.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same code with different findings and emphases (answer 1 focuses on relative_last in non-chunked prefill and a double release in copy_rotary_inputs, answer 2 on None handling, stale position_indices in refresh_regular_device_inputs, and chunked relative_last), and both are reasonably sound and cut off at the same limit without being penalized.",
+   "cost": 0.000841
+  },
+  {
+   "id": "long14",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the code with different substance: Answer 1 focuses on `copy_into_device_tensors`/`refresh_regular_device_inputs` and the `relative_last`/chunk-indexing inconsistency, while Answer 2 focuses on the `uses_chunked_prefill` validation logic and proposes concrete fixes, and both are reasonable and useful though Answer 1 rambles with visible self-correction.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the truncated code with different findings and emphasis (Answer 1 focuses on the `uses_chunked_prefill` validation logic, Answer 2 on `None` handling and position-index staleness), with neither clearly containing a fatal error, though both contain some speculative or self-correcting reasoning.",
+   "cost": 0.0008395
+  },
+  {
+   "id": "long15",
+   "candidate": "wy_c1",
+   "order_ref_first": "REF",
+   "order_cand_first": "BOTHOK",
+   "verdict": "split:REF/BOTHOK",
+   "why_ref_first": "FIRST\nAnswer 2 degenerates into a long, self-contradicting stream of \"wait, let's look closer\" re-analysis of Bug 1, never finishing the review and reversing its own conclusions, whereas Answer 1 delivers a structured, coherent list of bugs with plausible locations and fixes.",
+   "why_cand_first": "BOTHOK: Answer 1 gets lost in a long, self-correcting loop (\"Wait\", \"Let's check\") and never reaches clear findings, while Answer 2 presents concrete, organized bugs with reasonable fixes, though some of its reasoning is also speculative.",
+   "cost": 0.0007749
+  },
+  {
+   "id": "long15",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nAnswer 1 gives a clean, organized set of bug findings with reasoning and fixes, while Answer 2 degenerates into a rambling \"Wait, let's look deeper\" stream of consciousness and a misdirected analysis of slot mapping, though both are truncated and neither is clearly factually wrong on the code it reviews.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code and reach different substantive findings (Answer 1 focuses on the chunk-size divisor logic, Answer 2 on page-width and sampling-parameter indexing), each plausibly grounded in the visible code and both containing some reasoning that is partly tangled but not clearly wrong.",
+   "cost": 0.0007863
+  },
+  {
+   "id": "long16",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same truncated code and raise overlapping but different findings (answer 1 focuses on kpt None-handling, padding with 0.0 logits, and shape assumptions; answer 2 focuses on kpt passing, slicing rank checks, and mesh concatenation), with each containing plausible, reasonable analysis despite the truncated input.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same code and cover bugs, naming, tests and fixes, but they identify different issues and emphasize different concerns (Answer 1 focuses on `kpt` in `finish_regular_prefill`, the slicing dimension check, and mesh concatenation; Answer 2 focuses on the controller vs. fallback `kpt` inconsistency, `-inf` padding of logits, and batch-size validation), each with plausible, sound reasoning.",
+   "cost": 0.000813
+  },
+  {
+   "id": "long16",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the code with different findings and emphases (Answer 1 focuses on None-handling, padding with -inf, and shape assumptions; Answer 2 focuses on chunked-prefill positioning, mesh ordering, and tracing), and both are reasonable, though neither can be fully verified from the truncated snippet.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same truncated code and give sound, useful findings, but they focus on different issues (Answer 1 on the kpt handling, chunked prefill, and result-collector shape assumptions; Answer 2 on the kpt None-handling inconsistency, padded_batch_size validation, and -inf padding), so the substance differs.",
+   "cost": 0.0008009
+  },
+  {
+   "id": "long17",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both reviews identify the same core issues (the `last_token_tile_start` logic, the `prompt_lens` length mismatch in `_prompt_history_from_prefill_tokens`, and the truncated `invoke` section), but they differ in emphasis: Answer 1 flags the hardcoded 128 condition and a `fill_rows` concern is absent, while Answer 2 adds the `fill_rows == 0` empty-list issue and the `kpt` initialization review, each with sound reasoning.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same code with overlapping findings (the `last_token_tile_start` logic, the `prompt_lens` length mismatch), but they differ in emphasis and depth: Answer 1 flags the `kpt` initialization and `fill_rows` edge cases, while Answer 2 analyzes the `argmax`/Q128 condition and an `invoke` finally-block issue, and both are coherent and reasonably sound.",
+   "cost": 0.0008642000000000001
+  },
+  {
+   "id": "long18",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same truncated code and produce substantively different findings (Answer 1 focuses on the orphan/cleanup logic and `owned_tensor_values` structure, Answer 2 on `zip` truncation, `kpt` naming, and the incomplete `getattr` line), each with plausible reasoning, though Answer 1 contains a visibly meandering \"Wait, look at...\" passage and Answer 2 makes some speculative claims about intent.",
+   "why_cand_first": "BOTHOK\n\nBoth answers give reasonable, sound reviews of the truncated snippet with different emphasis: Answer 1 flags the zip truncation, the None kpt_signature path, the swallowed synchronization error, and the incomplete code, while Answer 2 focuses on the owned_tensor_values structure and the orphan/cleanup state logic, which has some meandering reasoning (\"Wait, look at...\") but reaches a coherent conclusion.",
+   "cost": 0.0008825
+  },
+  {
+   "id": "long18",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the truncated code and identify different real issues (answer 1 on the orphan/cleanup flow and `owned_tensor_values` structure, answer 2 on `zip` truncation, `kpt_signature` typing, and the compile error path), with neither clearly more correct or useful, though each has some confused reasoning.",
+   "why_cand_first": "BOTHOK\n\nBoth answers are substantively sound reviews that identify different real issues (answer 1 focuses on zip truncation and a redundant second cleanup block with a confusing `primary` name; answer 2 focuses on the flattening/return-type problem in `owned_tensor_values` and orphan-state consistency), each with reasonable fixes, though answer 1 contains a visible self-correction loop (\"wait, let's trace\") and answer 2 also meanders in its reasoning about retry behavior.",
+   "cost": 0.0008478
+  },
+  {
+   "id": "long19",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same truncated code with sound, overlapping but distinct findings (Answer 1 focuses on missing `trace_released` checks and cleanup state; Answer 2 on `outputs` handling in the capture exception path and in-place list mutation), each correct and useful, with neither clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers identify different but legitimate concerns in the truncated code (answer 1 focuses on `release_prime_output(None)` and the artifact being set on a failed capture; answer 2 focuses on missing `trace_released` checks and cleanup state after failure), each with reasonable fixes, so neither is clearly better.",
+   "cost": 0.0008019
+  },
+  {
+   "id": "long19",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same truncated code and raise overlapping but distinct findings (Answer 1 focuses on the missing `trace_released` check and cleanup state handling; Answer 2 focuses on the `outputs=None` artifact creation and the in-place list mutation in `release_orphans`), with neither containing a clear factual error or breakdown that makes it clearly worse.",
+   "why_cand_first": "BOTHOK\nBoth answers identify overlapping issues (the partial-capture artifact handling, `release_orphans` mutation, `cleanup` failure state) but differ in emphasis and specific findings: Answer 1 leads with the `prime_output` concern and the `release_orphans` in-place mutation, while Answer 2 adds the missing `trace_released` check in `replay` and a more detailed analysis of `cleanup` state, each with reasonable reasoning.",
+   "cost": 0.0008320000000000001
+  },
+  {
+   "id": "long20",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code with the same structure and both identify plausible issues, but they differ in substance: Answer 1's Bug 1 and Bug 2 are different findings from Answer 2's Bug 1 and Bug 2 (Answer 2 has a `_validate_hints` KeyError concern and a `_validate_vllm_torch_dtype` finding that Answer 1 lacks), and Answer 1 contains a rambling self-correction in Bug 2 while Answer 2 has its own redundancy issues, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with overlapping findings (the `_trace_decisions` deletion, the `_validate_vllm_torch_dtype` logic, the `normalize_decode` reshape), but they differ in emphasis and detail: Answer 1 flags a missing `_validate_hints` and a redundant `int()` cast, while Answer 2 flags the `with_page_table_layout` ceiling handling and a stale-state concern, and its Bug 2 section visibly self-corrects mid-analysis without a clean conclusion.",
+   "cost": 0.0008887
+  },
+  {
+   "id": "long20",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same snippet with the same structure, but they diverge in substance: Answer 1 gets stuck on a \"Bug 2\" that it then self-corrects mid-analysis (\"Re-evaluating... Let's look for a different bug\"), while Answer 2 presents a cleaner, more decisive set of findings (decode-trace state, the `int()` truncation issue, dtype conversion) with concrete fixes, though it also speculates about an undefined `_validate_hints`.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same code with overlapping findings, but they differ in substance: Answer 1 flags the `KeyError`/`_validate_hints` concern and a `_normalize_tensor` copy issue, while Answer 2 takes a more self-correcting, meandering path on `with_page_table_layout` and a different `normalize_decode` finding, so neither is clearly superior.",
+   "cost": 0.0008669999999999999
+  },
+  {
+   "id": "long21",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same truncated code and cover the same request structure, but they emphasize different findings (e.g., Answer 1 focuses on the constant-tensor PCC case and the empty-list guard, while Answer 2 focuses on the allclose argument order, ttnn scalar handling, and the warmup batch-size logic), and each contains a few questionable claims, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same truncated code, identify the same core issues (the incomplete `compute_pcc_device`, the `warmup.py` sequence-length selection), and are structured the same way, but they differ in emphasis and some findings: Answer 1 flags the `ttnn.mul` scalar-tensor concern and the `warmup_decode` batch-size logic, while Answer 2 focuses more on the constant-tensor PCC division-by-zero case and the unclear \"lane\" naming.",
+   "cost": 0.0008548
+  },
+  {
+   "id": "long21",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK. Both answers identify the same core issues (the truncated `denominator =` line, the `comp_allclose` division-by-zero/NaN reporting, the constant-tensor PCC case, and the unclear `lane_batch` name), but they differ in emphasis and detail: Answer 1 flags the empty `prefill_sequence_lengths` IndexError and the `programs` type check, while Answer 2 gives a concrete completed PCC implementation and questions the misleading name of `_prime_prefill_trace_postprocess`, though its section D is vague and it is also cut off mid-review.",
+   "why_cand_first": "BOTHOK\n\nBoth answers follow the requested structure, identify the same truncated `denominator =` line, and offer substantive, largely correct fixes, but they differ in emphasis: Answer 1 flags the misleading naming of `_prime_prefill_trace_postprocess` and a control-flow concern, while Answer 2 focuses on the constant-tensor PCC edge case, the empty-config indexing risk, and the `lane_batch` naming issue.",
+   "cost": 0.0008863
+  },
+  {
+   "id": "long22",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code with the same structure, but they diverge in substance: Answer 1 identifies a (partly self-refuting) condition in `compute_pcc_host` and spirals through examples, while Answer 2 raises different concerns (`.item()` clarity, hardcoded tolerances, redundant bfloat16 casting) and walks through the `DeepSeekR1Qwen14BExecutor` checks, which Answer 1 never reaches.",
+   "why_cand_first": "BOTHOK. Both answers share the same structure and first findings, but they diverge in substance: Answer 1 flags a weak `.item()`/boolean concern and redundant bfloat16 casting, while Answer 2 spends its space on a detailed (and self-correcting, messy) analysis of the constant-tensor condition, which is the more substantive finding but is presented in a meandering way that reads as a stream of consciousness.",
+   "cost": 0.0008206999999999999
+  },
+  {
+   "id": "long22",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers follow the same structure and identify the same core concern (the constant-tensor/all-zero check in `compute_pcc_host`), but they differ in substance: Answer 1 gets stuck in a long, self-correcting walkthrough that never settles on a clear bug, while Answer 2 reaches a more concrete (if still partly meandering) analysis of the NaN masking and `allclose` fallback paths, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\n\nBoth answers are structured the same way and follow the same meandering line of analysis of `compute_pcc_host`, with similar muddled reasoning and no clear final verdict, but they differ in emphasis and in the specific sub-points they reason through, and both are cut off at the same point, so neither is clearly superior or inferior.",
+   "cost": 0.0007746000000000001
+  },
+  {
+   "id": "long23",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the code with different findings and emphases (Answer 1 focuses on a `{count}` formatting bug and an incomplete `hf_adaptor.py`; Answer 2 focuses on `get_max_tokens_all_users` semantics and `or`-based fallback logic), and each is plausible and useful, though neither can be verified against the full source.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the code and identify different real issues (Answer 1 focuses on the `get_max_tokens_all_users` budget, the `or` fallback, and the `prime_q128_tile_ends` logic; Answer 2 focuses on the `{{count}}` formatting bug, the `getattr` lookup, and the truncated `hf_adaptor.py`), with each containing some speculative or partly mistaken reasoning, so neither is clearly superior.",
+   "cost": 0.0008506
+  },
+  {
+   "id": "long23",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code with substantively different findings: Answer 1 focuses on a `{count}` formatting bug, a truncated `hf_adaptor.py`, and kv_cache plumbing, while Answer 2 raises different concerns (max_num_blocks misuse, hardcoded warmup lengths, max_tokens calculation), and both are plausibly sound and useful reviews of the visible code.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same snippet but report different findings: Answer 1 flags max_num_blocks misuse, hardcoded warmup lengths and cleanup logic, while Answer 2 flags a format-string bug and a truncated hf_adaptor.py, and both are reasoned from invented surrounding code, so neither is clearly superior.",
+   "cost": 0.0008600000000000001
+  },
+  {
+   "id": "long24",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code with sound, overlapping findings, but they emphasize different issues (Answer 1 stresses the dtype/max_prefill_chunk_size/stop_token issues, Answer 2 stresses the trace-length logic, silent fallback in encode_prompt, and padding details), and neither has a clear factual error that makes the other clearly worse.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same code with substantive, correct findings (silent dtype deletion, hardcoded chunk size, stop-token handling, trace-length logic), but they emphasize different issues and differ in depth and accuracy, so neither is clearly superior.",
+   "cost": 0.0008286
+  },
+  {
+   "id": "long24",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code and identify valid, overlapping issues (hardcoded chunk size, trace logic, stop-token handling, `_trace_seq_lens`), but they emphasize different bugs and reach different conclusions, e.g., Answer 1 flags the ignored `dtype` parameter while Answer 2 flags the unused `num_cached_tokens` argument, and each contains reasoning that is plausible yet not fully verified against the truncated code.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with different findings and emphasis: Answer 1 focuses on the `can_enable_trace` and `encode_prompt` fallback issues, while Answer 2 highlights the ignored `dtype` parameter and hardcoded chunk size, and both are substantively sound and useful.",
+   "cost": 0.000859
+  },
+  {
+   "id": "long25",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code and raise overlapping bugs (the `ttnn.embedding` misuse, the `num_devices` miscalculation, the `ttnn.add` memory config), but they differ in emphasis and depth: Answer 1 flags the `deallocate` exception handling and `ttnn.add` memory layout, while Answer 2 adds the `dram_sharded_memcfg` padding concern and more detailed fix suggestions, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers give the same kind of structured review (bugs, names, tests, fixes) with overlapping findings such as the `ttnn.embedding` misuse and the hardcoded `32` in `num_devices`, but they differ in emphasis and some points (e.g., Answer 2 flags `ttnn.add` memory config mismatch and deallocate handling, Answer 1 focuses on the sharding/padding in `dram_sharded_memcfg`), and both are cut off without either being clearly wrong or clearly superior.",
+   "cost": 0.0008825
+  },
+  {
+   "id": "long25",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers are structured reviews of the same code with overlapping findings (the `ttnn.embedding` misuse, the `num_devices` computed from `shape[2] // 32`), but they differ in emphasis and some claims: Answer 1 flags the `deallocate` error handling and `ttnn.add` memory config mismatch, while Answer 2 flags the `dram_sharded_memcfg` padding logic and hedges more on the embedding API; neither is clearly wrong or clearly better.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same code with overlapping findings (embedding misuse, the `//32` num_devices magic number, deallocate handling), but they differ in emphasis and depth: Answer 1 cuts off mid-analysis of the DRAM padding logic, while Answer 2 covers additional items (the ttnn.add memory config mismatch) and proposes its own fixes, with neither containing a clear factual error that the other lacks.",
+   "cost": 0.0008728
+  },
+  {
+   "id": "long26",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code with substantively similar, correct findings (the hardcoded 32 selector bug, the lm_head shard-spec calculation), but they differ in emphasis and depth: Answer 1 proceeds through more issues in detail and gives fuller fixes, while Answer 2 adds a plausible norm-application concern and a more cautious, hedged treatment of the same bugs.",
+   "why_cand_first": "BOTHOK\n\nBoth answers give a structured review covering the same selector, norm-application, and shard-spec issues with reasonable analysis, but they differ in emphasis and detail (e.g., Answer 2 adds a concrete fix and extra precision notes, while Answer 1 gives shorter, more hedged analysis), and both are truncated at the length limit without a clear error favoring either.",
+   "cost": 0.0008624
+  },
+  {
+   "id": "long26",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same truncated code with overlapping findings (hardcoded 32, selector indexing, shard spec logic), but each emphasizes different points and provides different fixes, and both are reasonably sound and equally useful.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same code with overlapping findings (hardcoded 32, shard spec issues), but they differ in emphasis and quality: Answer 1 rambles with visible self-correction (\"No, `ttnn.matmul` usually expects...\"), while Answer 2 is cleaner and organized, though it also contains some dubious claims (e.g., the batch-size-32 reasoning and the gather suggestion).",
+   "cost": 0.0008212
+  },
+  {
+   "id": "long27",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code and raise overlapping findings (the import path, the truncated dataclass, the KV dtype handling), but they differ in substance: Answer 2 adds a `cleanup` concern and a more detailed dtype analysis, while Answer 1 raises the `n_layers` attribute issue and a dtype/weight-precision mismatch, so neither is clearly better.",
+   "why_cand_first": "BOTHOK\nBoth answers identify the same core issues (the `llama3_executor` import path, the truncated dataclass in `hf_adaptor.py`, and the dtype/KV-cache concerns), but they differ in emphasis and detail: answer 1 flags a tuple-vs-single-dtype issue and a `cleanup` concern, while answer 2 flags the `n_layers` attribute name and the weight-vs-KV-cache dtype mismatch, and both are plausible, reasonably argued, and equally useful.",
+   "cost": 0.0008392
+  },
+  {
+   "id": "long27",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code, flag the same core issues (the `llama3_executor` import path, the truncated dataclass in `hf_adaptor.py`, and the `n_layers` attribute and dtype concerns), and give sound fixes, but they differ in emphasis and in which additional findings they raise.",
+   "why_cand_first": "BOTHOK\nBoth reviews identify the same core issues (wrong import path in executor.py, truncated dataclass in hf_adaptor.py, dtype/KV-cache concerns, n_layers attribute), but they differ in emphasis and detail: Answer 1 includes a KV-dtype tuple concern and a cleanup() review, while Answer 2 adds the attribute-name and dtype-propagation issues in build_llama32_1b_generator, so neither is clearly wrong or clearly superior.",
+   "cost": 0.0008271000000000001
+  },
+  {
+   "id": "long28",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers follow the requested structure and identify overlapping real issues (the `bool` shadowing, the `CI` env check, `encode_prompt` fallback), but they differ in substance: Answer 1 flags `dtype` being deleted and the `_trace_seq_lens` empty-tuple failure mode, while Answer 2 provides a concrete logic critique of the unused `num_cached_tokens` parameter with a suggested fix.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same truncated code and identify overlapping issues (the `bool = True` shadowing, the unused `num_cached_tokens`, the `local_files_only` env check), but they differ in substance: Answer 1 flags a real fallback issue with `encode` on chat-message lists, while Answer 2 flags the `del dtype` oddity and the empty-tuple silent failure in `_trace_seq_lens`, and both are sound and equally useful.",
+   "cost": 0.0008642000000000001
+  },
+  {
+   "id": "long28",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code with overlapping findings, but they differ in substance: Answer 1 flags the `dtype` deletion and `encode_prompt` exception handling, while Answer 2 instead focuses on the unused `num_cached_tokens` parameter and gives concrete fixes with code, and both are sound and useful.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same truncated snippet with overlapping findings (the stray `bool = True`, the unused `num_cached_tokens`, the empty-tuple edge case), but they diverge in substance: Answer 1 flags the `num_cached_tokens` logic and `encode_prompt` non-string input, while Answer 2 raises different points (CI env-var comparison, the `del dtype` in `from_pretrained`, the `__post_init__` duplication), each reasonable and correct given the code each saw.",
+   "cost": 0.0008500000000000001
+  },
+  {
+   "id": "long29",
+   "candidate": "wy_c1",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK. Both answers review the same code and provide substantive, largely correct findings with suggested fixes, but they emphasize different issues (Answer 1 focuses on slicing and reverse_permute; Answer 2 focuses on class attribute shadowing, selector logic and config deduplication), and neither is clearly superior.",
+   "why_cand_first": "BOTHOK \u2014 Both answers give a substantive review with different bug findings: Answer 1 focuses on class attribute shadowing, selector hardcoding, and configure_paged_attention, while Answer 2 focuses on slicing/masking and reverse_permute; both are plausible given the truncated code and equally structured.",
+   "cost": 0.0007962
+  },
+  {
+   "id": "long29",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers give substantive, largely correct reviews of different parts of the code and different findings (answer 1 focuses on slicing and reverse_permute; answer 2 on class attribute shadowing, selector logic and exception handling), each with reasonable fixes, and neither is clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers give substantive, largely correct reviews of the code with different emphases: Answer 1 focuses on class attribute shadowing, the selector construction, and exception handling, while Answer 2 focuses on slicing/masking logic and the `reverse_permute` view-shape assumptions, and both are sound and equally useful.",
+   "cost": 0.0007984
+  },
+  {
+   "id": "long0",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers cover the same request with overlapping findings (replicated-dimension handling, host-tensor device lookup, inconsistent architecture checks, the magic DRAM grid value, the truncated `distribute_as.py`), but they differ in emphasis and specifics: Answer 1 flags the `dims` duplication issue and naming problems in more depth, while Answer 2 adds the mesh-versus-tensor dimension mismatch and the misleading host-tensor error message, and both are sound and equally useful.",
+   "why_cand_first": "BOTHOK\nBoth answers are truncated at the same point and cover overlapping bugs, but they differ in substance: Answer 1 focuses on the `distribute_as.py` incompleteness and the misleading host-tensor error message, while Answer 2 dives deeper into the `dims` duplication semantics and the `dram_grid_size` attribute-name concern, each with a sound and useful analysis.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long1",
+   "candidate": "wy_c4",
+   "order_ref_first": "EQUIVALENT",
+   "order_cand_first": "BOTHOK",
+   "verdict": "split:EQUIVALENT/BOTHOK",
+   "why_ref_first": "EQUIVALENT\nBoth answers share the same opening, the same critical finding about the unused mesh_device return value, and the same docstring and `_map_1d`/`_map_nd` discussion; answer 2 then diverges into a long, speculative list claiming standard TT-NN API names are typos, which is largely unfounded, but this is a difference in substance in its later half, so the two are not strictly equivalent in content.\n\nCorrection to the above: the two answers differ substantively. Answer 1 contains more analysis of the `_map_1d`/`_map_nd` dimension checks and the `getattr` issue; answer 2 instead spends most of its length on dubious claims that standard TT-NN names are bugs. Those are different findings and conclusions, so the correct verdict is:\n\nFIRST\nAnswer 1 gives accurate, code-grounded findings (the mesh_device capture bug, the `getattr` defensiveness, the",
+   "why_cand_first": "BOTHOK\n\nBoth answers share the same core findings (device not captured from `_infer_mesh_mapper_from_topology`, docstring mismatch), but Answer 1 degenerates into a long, low-value list of spurious \"undefined API name\" claims (items H through M) that are largely wrong or padded, while Answer 2 stays more focused, corrects its own mapper-length reasoning, and adds the concrete `getattr` and `StoppingCriteria` findings, so the two differ in substance and emphasis but are each partially useful.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long2",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers share the same structure and first finding (the static `input_ids` issue), but they diverge in substance: Answer 1 flags the `next_tokens[0][i]` IndexError and the encoder/decoder cache logic, while Answer 2 flags the attention-mask gap, the redundant encoder recomputation inside the loop, and the no-op `Linear` assignments, each with comparably sound reasoning.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with overlapping findings (logits processor input, encoder recomputation, no-op assignments), but they differ in substance: Answer 1 flags the `next_tokens[0][i]` index issue and the missing attention-mask update, while Answer 2 instead identifies an IndexError on the EOS check and gives a more detailed analysis of the decoder_input_ids padding logic, each with reasonable reasoning.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long3",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers identify the same core bugs (missing `image_token` in the recursive call, inconsistent return type, the `create_vision_mask` logic, and the division-by-zero risk), but Answer 1 gives a more complete review covering `sample_top_p` and a fuller treatment of `PageTableLayout`, while Answer 2 is cleaner in its fixes and presentation but contains a messy, self-correcting passage in Bug 4 (\"Wait, 1 == 2-1 is True...\").",
+   "why_cand_first": "BOTHOK\n\nBoth answers identify the same core bugs (missing `image_token` in the recursive call, inconsistent return type, division-by-zero risk, and the convoluted vision-mask logic), but they differ in emphasis and accuracy: Answer 1 includes a messy, self-correcting \"Wait?\" passage in Bug 4 and a sum-zero fix, while Answer 2 adds an in-place-mutation concern and a PageTableLayout finding, but its vision-mask analysis is more confused and its \"in-place mutation\" point is weak.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long4",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same visible code, identify overlapping issues (return-type mismatch, num_devices check, sampling_batch_size naming, ceiling-only check), and give usable fixes, with Answer 2 adding the duplicated signature classes and missing type hints; neither is clearly wrong, though Answer 1 is cut off earlier and Answer 2 covers more ground.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with overlapping but different emphases: Answer 1 flags the return-type mismatch, the `num_devices` check, the sampling validation, the ceiling check, duplicated signature classes and a missing type hint, while Answer 2 covers the first four with more concrete fixes but omits the duplication and type-hint points and adds a rename suggestion; both are cut off mid-answer at the length limit (not counted against either), and neither has a clear factual error that the other lacks.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long5",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers give a similar structure and substantive bug analysis of the truncated code, though they pick different bugs and emphasis (Answer 1 focuses on refresh_trace and seed_state, Answer 2 on async leases and double-release in consume), and both are cut off mid-analysis without either showing a clear factual error that the other lacks.",
+   "why_cand_first": "BOTHOK\n\nBoth answers share the same framing and similar structure, but they flag different bugs and reach different conclusions (Answer 1 focuses on async lease cleanup and a double-release analysis, while Answer 2 raises trace refresh, seed_state initialization, and submit-failure issues), each with plausible but partly speculative reasoning, so neither is clearly superior.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long6",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers are structured reviews covering bugs, naming, and fixes, with substantively different findings (answer 1 flags layout variable reassignment and a kpt scoping issue; answer 2 flags hardcoded padding of 32, return-type ambiguity, and cache/memory concerns), and each contains some debatable or shaky claims (e.g., answer 1's \"Bug 2\" self-corrects mid-text, answer 2's \"memory leak\" is overstated), yet neither is clearly superior in correctness or usefulness.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the code with substantive, mostly sound findings (padding assumptions, type-hint issues, error handling, naming), but they emphasize different defects and each has questionable claims: Answer 1 flags the padding and cache logic, while Answer 2 includes a self-correcting, rambling \"Wait...\" bug entry and a dubious dtype-mismatch claim, yet neither is clearly wrong enough to be ranked below the other.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long7",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code with overlapping but different findings and emphases, and each contains some correct and some questionable claims: Answer 1 includes a messy self-correction in its closure-capture bug and a dubious ttnn.to_device fix, while Answer 2 is more coherent but its \"more critical bug\" and return-type claims are also debatable; neither is clearly stronger.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same truncated snippet and raise overlapping issues, but they differ in substance: Answer 1 flags the `_select_decode_request_state` and `_normalize_decode_slot_remap` type/shape problems, while Answer 2 instead spends its effort on the `zip` truncation issue and a `ttnn.to_device` concern, and it visibly self-corrects mid-answer about closure capture, which reads as stumbling but is not wrong.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long8",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code with the same structure, but they surface different findings: Answer 1 raises the device_feedback mismatch and a list-vs-scalar concern on runtime_summary, while Answer 2 focuses on a return-type/iteration mismatch and a missing `execute_prepared_prefill` method, so neither is clearly superior on substance.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same truncated code and deliver the requested sections (bugs, names, tests, fixes), but they surface different substantive findings: Answer 1 focuses on the `prepare_prefill` return-shape mismatch and the missing `execute_prepared_prefill`, while Answer 2 focuses on `device_feedback` inconsistency, encapsulation, and naming, each with plausible reasoning given the visible code.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long9",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers give a sound, structured review with different but valid findings: Answer 1 emphasizes the `workspace`/lambda logic and `None` handling, while Answer 2 focuses on prefill/decode refresh-policy asymmetry and `reset_batch` differences, so neither is clearly better.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same truncated code, identify overlapping issues (the rank/lane duplication, workspace selection fragility, reset_batch asymmetry, evidence list mutation), and suggest reasonable fixes, but they differ in emphasis and some specific claims (e.g., Answer 2's `_program_cache_entries` and `refresh_trace` lambda analyses versus Answer 1's `_compile_decode`/`_compile_prefill` refresh_policy comparison), each being plausible given the partial code.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long10",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers identify the same core bug (warmup_model_decode ignoring max_batch_size) and offer sound reviews, but they differ in emphasis: Answer 1 flags the tt_out indexing and the preflight condition logic with concrete fixes, while Answer 2 raises ordering concerns, duplicate/out-of-range slot validation, and cleanup handling, with some meandering reasoning in places.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same code and flag the same core bugs (ignored max_batch_size, tt_out indexing, preflight logic), but they differ in depth and accuracy: Answer 1 has a muddled, self-contradicting \"High\" bug entry and an unfounded ordering claim, while Answer 2 is more coherent and offers concrete, plausible fixes, though it also overstates some issues.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long11",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers give a structured review with overlapping bug findings, but they differ in emphasis and accuracy: Answer 1 flags the `_aggregate_prefill_outputs` reshape bug and the `length == 1` broadcast concern, while Answer 2 retracts its initial suspicion about `_place_prefill_request_state` and spends more space on `_slice_rows` scalar handling, and both trail off at the cutoff.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code and raise overlapping concerns about slicing and index handling, but they differ in substance: Answer 1 spends much of its space self-correcting on `_place_prefill_request_state` and ends up dismissing that suspected bug, while Answer 2 reports different issues (broadcasting in `length == 1`, the `_aggregate_prefill_outputs` reshape/device problems) and includes a mostly plausible analysis, so neither is clearly superior.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long12",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code and identify the same core concern in `_read_to_host` (the `blocking`/`submitted` return logic), but they differ in emphasis and both rambling, partially self-correcting analysis is similarly flawed: Answer 1 focuses on a race condition in `_complete_pending` while Answer 2 focuses on the `ttnn.Tensor` branch and `torch.Tensor` performance, so the substance differs and neither is clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same snippets and organize findings into bugs, naming, and tests, but they diverge in substance: Answer 1 rambles through a confused, self-correcting analysis of `_read_to_host` without settling on a clear bug, while Answer 2 identifies a concrete race condition in `_complete_pending` and gives a fix, though its `_read_to_host` analysis is also meandering.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long13",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers follow the same structure and share the same main finding (release() state-handling fragility) and both are partly rambling/self-correcting, but they differ in substance: Answer 1 raises the stuck `_release_in_progress` flag issue with a concrete fix (try/finally), while Answer 2 wanders through several self-retractions (\"this is not a bug\") and reaches a less clear conclusion, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with substantively different findings and emphasis: Answer 1 flags the stuck `_release_in_progress` flag and the uncaught `set_kv_cache(None)` failure, while Answer 2 flags the same flag issue but with a `try/finally` fix and adds the identity-check and `num_devices` discussion, and both are cut off mid-sentence at the length limit.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long14",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code and organize findings into bugs, names, tests and fixes, but they identify different bugs with different emphasis: Answer 1 focuses on `refresh_regular_device_inputs` and a chunk/trace-input mismatch, while Answer 2 focuses on `relative_last` for non-chunked prefill and a `rot_mats` release issue, each with plausible reasoning and fixes.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same code with different findings and emphases (answer 1 focuses on relative_last in non-chunked prefill and a double release in copy_rotary_inputs, answer 2 on None handling, stale position_indices in refresh_regular_device_inputs, and chunked relative_last), and both are reasonably sound and cut off at the same limit without being penalized.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long15",
+   "candidate": "wy_c4",
+   "order_ref_first": "REF",
+   "order_cand_first": "BOTHOK",
+   "verdict": "split:REF/BOTHOK",
+   "why_ref_first": "FIRST\nAnswer 2 degenerates into a long, self-contradicting stream of \"wait, let's look closer\" re-analysis of Bug 1, never finishing the review and reversing its own conclusions, whereas Answer 1 delivers a structured, coherent list of bugs with plausible locations and fixes.",
+   "why_cand_first": "BOTHOK: Answer 1 gets lost in a long, self-correcting loop (\"Wait\", \"Let's check\") and never reaches clear findings, while Answer 2 presents concrete, organized bugs with reasonable fixes, though some of its reasoning is also speculative.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long16",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same truncated code and raise overlapping but different findings (answer 1 focuses on kpt None-handling, padding with 0.0 logits, and shape assumptions; answer 2 focuses on kpt passing, slicing rank checks, and mesh concatenation), with each containing plausible, reasonable analysis despite the truncated input.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same code and cover bugs, naming, tests and fixes, but they identify different issues and emphasize different concerns (Answer 1 focuses on `kpt` in `finish_regular_prefill`, the slicing dimension check, and mesh concatenation; Answer 2 focuses on the controller vs. fallback `kpt` inconsistency, `-inf` padding of logits, and batch-size validation), each with plausible, sound reasoning.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long17",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both reviews identify the same core issues (the `last_token_tile_start` logic, the `prompt_lens` length mismatch in `_prompt_history_from_prefill_tokens`, and the truncated `invoke` section), but they differ in emphasis: Answer 1 flags the hardcoded 128 condition and a `fill_rows` concern is absent, while Answer 2 adds the `fill_rows == 0` empty-list issue and the `kpt` initialization review, each with sound reasoning.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same code with overlapping findings (the `last_token_tile_start` logic, the `prompt_lens` length mismatch), but they differ in emphasis and depth: Answer 1 flags the `kpt` initialization and `fill_rows` edge cases, while Answer 2 analyzes the `argmax`/Q128 condition and an `invoke` finally-block issue, and both are coherent and reasonably sound.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long17",
+   "candidate": "wy_c8",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both reviews identify the same core issues (the `last_token_tile_start` logic, the `prompt_lens` length mismatch in `_prompt_history_from_prefill_tokens`, and the truncated `invoke` section), but they differ in emphasis: Answer 1 flags the hardcoded 128 condition and a `fill_rows` concern is absent, while Answer 2 adds the `fill_rows == 0` empty-list issue and the `kpt` initialization review, each with sound reasoning.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same code with overlapping findings (the `last_token_tile_start` logic, the `prompt_lens` length mismatch), but they differ in emphasis and depth: Answer 1 flags the `kpt` initialization and `fill_rows` edge cases, while Answer 2 analyzes the `argmax`/Q128 condition and an `invoke` finally-block issue, and both are coherent and reasonably sound.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long18",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same truncated code and produce substantively different findings (Answer 1 focuses on the orphan/cleanup logic and `owned_tensor_values` structure, Answer 2 on `zip` truncation, `kpt` naming, and the incomplete `getattr` line), each with plausible reasoning, though Answer 1 contains a visibly meandering \"Wait, look at...\" passage and Answer 2 makes some speculative claims about intent.",
+   "why_cand_first": "BOTHOK\n\nBoth answers give reasonable, sound reviews of the truncated snippet with different emphasis: Answer 1 flags the zip truncation, the None kpt_signature path, the swallowed synchronization error, and the incomplete code, while Answer 2 focuses on the owned_tensor_values structure and the orphan/cleanup state logic, which has some meandering reasoning (\"Wait, look at...\") but reaches a coherent conclusion.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long19",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same truncated code with sound, overlapping but distinct findings (Answer 1 focuses on missing `trace_released` checks and cleanup state; Answer 2 on `outputs` handling in the capture exception path and in-place list mutation), each correct and useful, with neither clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers identify different but legitimate concerns in the truncated code (answer 1 focuses on `release_prime_output(None)` and the artifact being set on a failed capture; answer 2 focuses on missing `trace_released` checks and cleanup state after failure), each with reasonable fixes, so neither is clearly better.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long20",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code with the same structure and both identify plausible issues, but they differ in substance: Answer 1's Bug 1 and Bug 2 are different findings from Answer 2's Bug 1 and Bug 2 (Answer 2 has a `_validate_hints` KeyError concern and a `_validate_vllm_torch_dtype` finding that Answer 1 lacks), and Answer 1 contains a rambling self-correction in Bug 2 while Answer 2 has its own redundancy issues, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\n\nBoth answers review the same code with overlapping findings (the `_trace_decisions` deletion, the `_validate_vllm_torch_dtype` logic, the `normalize_decode` reshape), but they differ in emphasis and detail: Answer 1 flags a missing `_validate_hints` and a redundant `int()` cast, while Answer 2 flags the `with_page_table_layout` ceiling handling and a stale-state concern, and its Bug 2 section visibly self-corrects mid-analysis without a clean conclusion.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long21",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same truncated code and cover the same request structure, but they emphasize different findings (e.g., Answer 1 focuses on the constant-tensor PCC case and the empty-list guard, while Answer 2 focuses on the allclose argument order, ttnn scalar handling, and the warmup batch-size logic), and each contains a few questionable claims, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers review the same truncated code, identify the same core issues (the incomplete `compute_pcc_device`, the `warmup.py` sequence-length selection), and are structured the same way, but they differ in emphasis and some findings: Answer 1 flags the `ttnn.mul` scalar-tensor concern and the `warmup_decode` batch-size logic, while Answer 2 focuses more on the constant-tensor PCC division-by-zero case and the unclear \"lane\" naming.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long22",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the same code with the same structure, but they diverge in substance: Answer 1 identifies a (partly self-refuting) condition in `compute_pcc_host` and spirals through examples, while Answer 2 raises different concerns (`.item()` clarity, hardcoded tolerances, redundant bfloat16 casting) and walks through the `DeepSeekR1Qwen14BExecutor` checks, which Answer 1 never reaches.",
+   "why_cand_first": "BOTHOK. Both answers share the same structure and first findings, but they diverge in substance: Answer 1 flags a weak `.item()`/boolean concern and redundant bfloat16 casting, while Answer 2 spends its space on a detailed (and self-correcting, messy) analysis of the constant-tensor condition, which is the more substantive finding but is presented in a meandering way that reads as a stream of consciousness.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long23",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\n\nBoth answers review the code with different findings and emphases (Answer 1 focuses on a `{count}` formatting bug and an incomplete `hf_adaptor.py`; Answer 2 focuses on `get_max_tokens_all_users` semantics and `or`-based fallback logic), and each is plausible and useful, though neither can be verified against the full source.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the code and identify different real issues (Answer 1 focuses on the `get_max_tokens_all_users` budget, the `or` fallback, and the `prime_q128_tile_ends` logic; Answer 2 focuses on the `{{count}}` formatting bug, the `getattr` lookup, and the truncated `hf_adaptor.py`), with each containing some speculative or partly mistaken reasoning, so neither is clearly superior.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long24",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code with sound, overlapping findings, but they emphasize different issues (Answer 1 stresses the dtype/max_prefill_chunk_size/stop_token issues, Answer 2 stresses the trace-length logic, silent fallback in encode_prompt, and padding details), and neither has a clear factual error that makes the other clearly worse.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same code with substantive, correct findings (silent dtype deletion, hardcoded chunk size, stop-token handling, trace-length logic), but they emphasize different issues and differ in depth and accuracy, so neither is clearly superior.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long25",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code and raise overlapping bugs (the `ttnn.embedding` misuse, the `num_devices` miscalculation, the `ttnn.add` memory config), but they differ in emphasis and depth: Answer 1 flags the `deallocate` exception handling and `ttnn.add` memory layout, while Answer 2 adds the `dram_sharded_memcfg` padding concern and more detailed fix suggestions, so neither is clearly superior.",
+   "why_cand_first": "BOTHOK\nBoth answers give the same kind of structured review (bugs, names, tests, fixes) with overlapping findings such as the `ttnn.embedding` misuse and the hardcoded `32` in `num_devices`, but they differ in emphasis and some points (e.g., Answer 2 flags `ttnn.add` memory config mismatch and deallocate handling, Answer 1 focuses on the sharding/padding in `dram_sharded_memcfg`), and both are cut off without either being clearly wrong or clearly superior.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long26",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers review the same code with substantively similar, correct findings (the hardcoded 32 selector bug, the lm_head shard-spec calculation), but they differ in emphasis and depth: Answer 1 proceeds through more issues in detail and gives fuller fixes, while Answer 2 adds a plausible norm-application concern and a more cautious, hedged treatment of the same bugs.",
+   "why_cand_first": "BOTHOK\n\nBoth answers give a structured review covering the same selector, norm-application, and shard-spec issues with reasonable analysis, but they differ in emphasis and detail (e.g., Answer 2 adds a concrete fix and extra precision notes, while Answer 1 gives shorter, more hedged analysis), and both are truncated at the length limit without a clear error favoring either.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long27",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK\nBoth answers review the same code and raise overlapping findings (the import path, the truncated dataclass, the KV dtype handling), but they differ in substance: Answer 2 adds a `cleanup` concern and a more detailed dtype analysis, while Answer 1 raises the `n_layers` attribute issue and a dtype/weight-precision mismatch, so neither is clearly better.",
+   "why_cand_first": "BOTHOK\nBoth answers identify the same core issues (the `llama3_executor` import path, the truncated dataclass in `hf_adaptor.py`, and the dtype/KV-cache concerns), but they differ in emphasis and detail: answer 1 flags a tuple-vs-single-dtype issue and a `cleanup` concern, while answer 2 flags the `n_layers` attribute name and the weight-vs-KV-cache dtype mismatch, and both are plausible, reasonably argued, and equally useful.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long28",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK \u2014 Both answers follow the requested structure and identify overlapping real issues (the `bool` shadowing, the `CI` env check, `encode_prompt` fallback), but they differ in substance: Answer 1 flags `dtype` being deleted and the `_trace_seq_lens` empty-tuple failure mode, while Answer 2 provides a concrete logic critique of the unused `num_cached_tokens` parameter with a suggested fix.",
+   "why_cand_first": "BOTHOK \u2014 Both answers review the same truncated code and identify overlapping issues (the `bool = True` shadowing, the unused `num_cached_tokens`, the `local_files_only` env check), but they differ in substance: Answer 1 flags a real fallback issue with `encode` on chat-message lists, while Answer 2 flags the `del dtype` oddity and the empty-tuple silent failure in `_trace_seq_lens`, and both are sound and equally useful.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  },
+  {
+   "id": "long29",
+   "candidate": "wy_c4",
+   "order_ref_first": "BOTHOK",
+   "order_cand_first": "BOTHOK",
+   "verdict": "BOTHOK",
+   "why_ref_first": "BOTHOK. Both answers review the same code and provide substantive, largely correct findings with suggested fixes, but they emphasize different issues (Answer 1 focuses on slicing and reverse_permute; Answer 2 focuses on class attribute shadowing, selector logic and config deduplication), and neither is clearly superior.",
+   "why_cand_first": "BOTHOK \u2014 Both answers give a substantive review with different bug findings: Answer 1 focuses on class attribute shadowing, selector hardcoding, and configure_paged_attention, while Answer 2 focuses on slicing/masking and reverse_permute; both are plausible given the truncated code and equally structured.",
+   "cost": 0,
+   "same_text_as": "wy_c1"
+  }
+ ]
+}
