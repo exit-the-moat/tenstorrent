@@ -1,0 +1,983 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Exit the Moat <no-reply@exit-the-moat.com>
+Date: Mon, 30 Nov 2026 02:44:21 +0100
+Subject: [PATCH] ep6 (h3): card token refiner (H3_REFINER_CARD), card Qwen3-VL
+ vision tower (h3_vit_tt.py, --vit-card, heads padded 72->96), shift options,
+ bf16-block probe, shm IPC
+
+---
+ .../transformers/minimax_h3/transformer_h3.py | 964 ++++++++++--------
+ 1 file changed, 523 insertions(+), 441 deletions(-)
+
+diff --git a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+index 7d68a5615..9af9f102b 100644
+--- a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
++++ b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+@@ -1,441 +1,523 @@
+-# SPDX-License-Identifier: Apache-2.0
+-"""MiniMax H3 Omni-Transformer on one Blackhole p150a (ep6/h3).
+-
+-Single-stream DiT, 50 blocks, width 5376, 56 heads x 128, SwiGLU 14336, no cross-attention. The packed sequence is
+-split into two row groups that never mix outside attention:
+-
+-  V = the generated video rows (one AdaLN row: target video at t_video), ~37k rows at 768p / 124 frames;
+-  J = everything else (audio rows, keyframe/condition rows, text rows), a few thousand rows with per-row AdaLN.
+-
+-Row-wise work (norms, modulation, projections, FFN, gates) runs per group; attention is one joint SDPA over V+J
+-(non-causal, one document, padding masked by the logical lengths). Attention is permutation-invariant given per-row
+-RoPE, so the group order differs from the reference packing without changing the math.
+-
+-AdaLN: the 13B AdaLN projection weights stay on the host (they only depend on the timestep); the host uploads one
+-small modulation table per block and step, with the RMSNorm weight folded in (A = w * (1 + scale), B = shift).
+-
+-RoPE: H3 rotates the first 96 of 128 head channels with the rotate-half convention. Q/K output channels (and the
+-QK-norm weights) are permuted per head at load so the fast interleaved rotary_embedding_llama kernel applies; the
+-last 32 channels get cos = 1, sin = 0.
+-"""
+-from __future__ import annotations
+-
+-import math
+-import os
+-import time
+-
+-import torch
+-
+-import ttnn
+-
+-from ....utils.matmul import get_matmul_config
+-from ....utils.mochi import get_rot_transformation_mat
+-from ....utils.tensor import prepare_for_fused_swiglu
+-
+-TILE = 32
+-HID = 5376
+-NH = 56
+-HD = 128
+-FFN = 14336
+-ROT = 96  # 2 * 3 * rope_freq_dim
+-
+-_ENV = os.environ.get
+-
+-
+-def _pad(n, m=TILE):
+-    return (n + m - 1) // m * m
+-
+-
+-def _qk_perm():
+-    p = torch.arange(HD)
+-    p[0:ROT:2] = torch.arange(ROT // 2)
+-    p[1:ROT:2] = torch.arange(ROT // 2, ROT)
+-    return p
+-
+-
+-QK_PERM = _qk_perm()
+-
+-
+-def rope_tables(position_ids, rope_freq_dim=16, theta=10000.0):
+-    """position_ids (S, 3) float64 -> cos, sin (S, 128) fp32 in the permuted (interleaved) channel order."""
+-    inv = 1.0 / (theta ** (torch.arange(0, 2 * rope_freq_dim, 2, dtype=torch.float32) / (2 * rope_freq_dim)))
+-    pos = position_ids.to(torch.float32)
+-    f = pos.unsqueeze(-1) * inv.view(1, 1, -1)  # (S, 3, 16), same fp32 math as the reference
+-    f = torch.cat(f.unbind(1), dim=-1)  # (S, 48)
+-    S = f.shape[0]
+-    cos = torch.ones(S, HD)
+-    sin = torch.zeros(S, HD)
+-    c, s = f.cos(), f.sin()
+-    cos[:, 0:ROT:2] = c
+-    cos[:, 1:ROT:2] = c
+-    sin[:, 0:ROT:2] = s
+-    sin[:, 1:ROT:2] = s
+-    return cos, sin
+-
+-
+-class H3Config:
+-    def __init__(self):
+-        fid = {"lofi": ttnn.MathFidelity.LoFi, "hifi2": ttnn.MathFidelity.HiFi2, "hifi4": ttnn.MathFidelity.HiFi4}
+-        self.wdtype = {"bf8": ttnn.bfloat8_b, "bf4": ttnn.bfloat4_b, "bf16": ttnn.bfloat16}[_ENV("H3_WDTYPE", "bf8")]
+-        self.mm_fid = fid[_ENV("H3_MM_FID", "hifi2")]
+-        self.sdpa_fid = fid[_ENV("H3_SDPA_FID", "hifi2")]
+-        self.q_chunk = int(_ENV("H3_QCHUNK", "256"))
+-        self.k_chunk = int(_ENV("H3_KCHUNK", "256"))
+-        self.ffn_chunk = int(_ENV("H3_FFN_CHUNK", "8192"))  # rows per FFN slice (bounds the 14336-wide intermediate)
+-        self.act_bf8_qkv = _ENV("H3_QKV_BF8") == "1"  # bf8 q/k/v into SDPA (Ep4 Wan "L4" lever)
+-
+-
+-class H3Transformer:
+-    def __init__(self, device, weights, cache_dir, nblocks=50, cfg=None, log=print):
+-        self.dev = device
+-        self.W = weights  # StWeights over transformer/
+-        self.cache = cache_dir
+-        os.makedirs(cache_dir, exist_ok=True)
+-        self.nb = nblocks
+-        self.cfg = cfg or H3Config()
+-        self.log = log
+-        arch = device.arch()
+-        self.ck_mm = ttnn.init_device_compute_kernel_config(
+-            arch, math_fidelity=self.cfg.mm_fid, math_approx_mode=False, fp32_dest_acc_en=True, packer_l1_acc=True
+-        )
+-        self.ck_hi = ttnn.init_device_compute_kernel_config(
+-            arch, math_fidelity=ttnn.MathFidelity.HiFi4, math_approx_mode=False, fp32_dest_acc_en=True,
+-            packer_l1_acc=True,
+-        )
+-        self.ck_norm = ttnn.init_device_compute_kernel_config(
+-            arch, math_fidelity=ttnn.MathFidelity.HiFi4, math_approx_mode=False, fp32_dest_acc_en=True,
+-            packer_l1_acc=False,
+-        )
+-        self.ck_sdpa = ttnn.init_device_compute_kernel_config(
+-            arch, math_fidelity=self.cfg.sdpa_fid, math_approx_mode=False, fp32_dest_acc_en=False
+-        )
+-        self.grid = device.compute_with_storage_grid_size()
+-        self.sdpa_cfg = ttnn.SDPAProgramConfig(
+-            compute_with_storage_grid_size=self.grid, q_chunk_size=self.cfg.q_chunk, k_chunk_size=self.cfg.k_chunk,
+-            exp_approx_mode=False,
+-        )
+-        self.trans_mat = ttnn.from_torch(get_rot_transformation_mat(), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
+-                                         device=device)
+-        self.prof = {} if _ENV("H3_PROF") == "1" else None
+-        self._pt = None
+-        self.blocks = []
+-        self.host = {}  # small host-side tensors (norm weights for the modulation fold)
+-        t0 = time.time()
+-        for i in range(nblocks):
+-            self.blocks.append(self._load_block(i))
+-            if i % 10 == 9:
+-                log(f"[h3tt] blocks 0..{i} on card, {time.time() - t0:.1f}s")
+-        self._load_io()
+-        log(f"[h3tt] weights on card in {time.time() - t0:.1f}s")
+-
+-    # ---------------- weights ----------------
+-    def _tt(self, name, make, dtype, layout=ttnn.TILE_LAYOUT):
+-        """Cached device tensor: `make()` builds the torch tensor only when the cache file is missing."""
+-        tag = {ttnn.bfloat8_b: "bf8", ttnn.bfloat4_b: "bf4", ttnn.bfloat16: "bf16", ttnn.float32: "fp32"}[dtype]
+-        path = os.path.join(self.cache, f"{name}.{tag}.tensorbin")
+-        if os.path.exists(path):
+-            return ttnn.load_tensor(path, device=self.dev)
+-        t = ttnn.from_torch(make(), dtype=dtype, layout=layout)
+-        ttnn.dump_tensor(path, t)
+-        return ttnn.to_device(t, self.dev, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+-
+-    def _load_block(self, i):
+-        W = self.W
+-        p = f"transformer_blocks.{i}."
+-        wd = self.cfg.wdtype
+-
+-        def qkv():
+-            q = W.get(p + "attn.to_q.weight").float()
+-            k = W.get(p + "attn.to_k.weight").float()
+-            v = W.get(p + "attn.to_v.weight").float()
+-            q = q.view(NH, HD, HID)[:, QK_PERM].reshape(NH * HD, HID)
+-            k = k.view(NH, HD, HID)[:, QK_PERM].reshape(NH * HD, HID)
+-            return torch.cat([q, k, v], 0).T.contiguous()
+-
+-        def out():
+-            return W.get(p + "attn.to_out.0.weight").float().T.contiguous()
+-
+-        def ff1():
+-            w = W.get(p + "ff.net.0.proj.weight").float().T.contiguous()  # [HID, 2*FFN] = [up | gate]
+-            return prepare_for_fused_swiglu(w, ndev=1)
+-
+-        def ff2():
+-            return W.get(p + "ff.net.2.weight").float().T.contiguous()
+-
+-        def qn():
+-            return W.get(p + "attn.norm_q.weight").float()[QK_PERM].reshape(1, HD)
+-
+-        def kn():
+-            return W.get(p + "attn.norm_k.weight").float()[QK_PERM].reshape(1, HD)
+-
+-        blk = {
+-            "qkv": self._tt(f"b{i}.qkv", qkv, wd),
+-            "out": self._tt(f"b{i}.out", out, wd),
+-            "ff1": self._tt(f"b{i}.ff1", ff1, wd),
+-            "ff2": self._tt(f"b{i}.ff2", ff2, wd),
+-            "qn": self._tt(f"b{i}.qn", qn, ttnn.bfloat16),
+-            "kn": self._tt(f"b{i}.kn", kn, ttnn.bfloat16),
+-        }
+-        self.host[i] = (W.get(p + "norm1.weight").float(), W.get(p + "norm2.weight").float())
+-        return blk
+-
+-    def _load_io(self):
+-        W = self.W
+-        f32 = ttnn.float32
+-        self.io = {
+-            "pin_w": self._tt("proj_in.w", lambda: W.get("proj_in.weight").float().T.contiguous(), f32),
+-            "pin_b": self._tt("proj_in.b", lambda: W.get("proj_in.bias").float().reshape(1, -1), f32),
+-            "pout_w": self._tt("proj_out.w", lambda: W.get("proj_out.weight").float().T.contiguous(), f32),
+-            "pout_b": self._tt("proj_out.b", lambda: W.get("proj_out.bias").float().reshape(1, -1), f32),
+-            "apout_w": self._tt("aproj_out.w", lambda: W.get("audio_proj_out.weight").float().T.contiguous(), f32),
+-            "apout_b": self._tt("aproj_out.b", lambda: W.get("audio_proj_out.bias").float().reshape(1, -1), f32),
+-        }
+-        self.norm_out_w = W.get("norm_out.norm.weight").float()
+-
+-    # ---------------- request setup ----------------
+-    def setup_request(self, layout):
+-        """layout: dict with v_pos (Nv,3), j_pos (L,3), j_onehot (L, K<=32) built by the runner."""
+-        dev = self.dev
+-        Nv = layout["v_pos"].shape[0]
+-        L = layout["j_pos"].shape[0]
+-        self.Nv, self.L = Nv, L
+-        cv, sv = rope_tables(layout["v_pos"])
+-        cj, sj = rope_tables(layout["j_pos"])
+-
+-        def up(t, dtype=ttnn.bfloat16):
+-            return ttnn.from_torch(t, dtype=dtype, layout=ttnn.TILE_LAYOUT, device=dev)
+-
+-        self.cos_v, self.sin_v = up(cv.view(1, 1, Nv, HD)), up(sv.view(1, 1, Nv, HD))
+-        self.cos_j, self.sin_j = up(cj.view(1, 1, L, HD)), up(sj.view(1, 1, L, HD))
+-        self.j_onehot = up(layout["j_onehot"].view(1, 1, L, -1).float())
+-
+-    # ---------------- helpers ----------------
+-    def _t(self, label=None):
+-        """H3_PROF=1: synchronize and charge the time since the last mark to `label`."""
+-        if self.prof is None:
+-            return
+-        ttnn.synchronize_device(self.dev)
+-        now = time.time()
+-        if label is not None and self._pt is not None:
+-            self.prof[label] = self.prof.get(label, 0.0) + now - self._pt
+-        self._pt = now
+-
+-    def _mm(self, x, w, bias=None, dtype=ttnn.bfloat16, ck=None, swiglu=False):
+-        M, K, N = x.padded_shape[-2], x.padded_shape[-1], w.padded_shape[-1]
+-        if swiglu:
+-            N = N  # fused output is N/2, the blocking is chosen on the weight width
+-        cfg = get_matmul_config(M, K, N, self.grid)
+-        return ttnn.experimental.minimal_matmul(
+-            input_tensor=x, weight_tensor=w, bias_tensor=bias, config=cfg, compute_kernel_config=ck or self.ck_mm,
+-            dtype=dtype, fuse_swiglu=swiglu,
+-        )
+-
+-    def _mm_addcmul(self, x, w, residual, gate):
+-        """residual + (x @ w) * gate, gate [1,1,1,D] broadcast (V group)."""
+-        M, K, N = x.padded_shape[-2], x.padded_shape[-1], w.padded_shape[-1]
+-        cfg = get_matmul_config(M, K, N, self.grid)
+-        if w.dtype == ttnn.bfloat16:  # the fused op needs weight tile size == residual tile size
+-            return ttnn.experimental.dit_minimal_matmul_addcmul_fused(
+-                x, w, 1.0, residual, gate, bias_tensor=None, config=cfg, compute_kernel_config=self.ck_mm,
+-                dtype=ttnn.bfloat16,
+-            )
+-        y = self._mm(x, w)
+-        out = ttnn.addcmul(residual, y, gate)
+-        ttnn.deallocate(y)
+-        return out
+-
+-    def _rms(self, x, w=None, b=None, eps=1e-5):
+-        return ttnn.experimental.dit_rms_norm_unary_fused(
+-            x, weight=w, bias=b, epsilon=eps, compute_kernel_config=self.ck_norm
+-        )
+-
+-    def _heads(self, qkv, qn, kn, cos, sin):
+-        q, k, v = ttnn.experimental.nlp_create_qkv_heads(
+-            qkv, num_heads=NH, num_kv_heads=NH, transpose_k_heads=False, memory_config=ttnn.DRAM_MEMORY_CONFIG
+-        )
+-        ttnn.deallocate(qkv)
+-        q2 = self._rms(q, qn)
+-        ttnn.deallocate(q)
+-        k2 = self._rms(k, kn)
+-        ttnn.deallocate(k)
+-        q3 = ttnn.experimental.rotary_embedding_llama(q2, cos, sin, self.trans_mat, compute_kernel_config=self.ck_hi)
+-        ttnn.deallocate(q2)
+-        k3 = ttnn.experimental.rotary_embedding_llama(k2, cos, sin, self.trans_mat, compute_kernel_config=self.ck_hi)
+-        ttnn.deallocate(k2)
+-        if self.cfg.act_bf8_qkv:
+-            q3b, k3b, vb = (ttnn.typecast(t, ttnn.bfloat8_b) for t in (q3, k3, v))
+-            for t in (q3, k3, v):
+-                ttnn.deallocate(t)
+-            return q3b, k3b, vb
+-        return q3, k3, v
+-
+-    def _ffn_v(self, xm, x, blk, gate):
+-        """x + gate * ff2(swiglu(ff1(xm))) over row slices of the V group."""
+-        n = xm.shape[-2]
+-        ch = self.cfg.ffn_chunk
+-        if n <= ch:
+-            h = self._mm(xm, blk["ff1"], swiglu=True)
+-            ttnn.deallocate(xm)
+-            out = self._mm_addcmul(h, blk["ff2"], x, gate)
+-            ttnn.deallocate(h)
+-            ttnn.deallocate(x)
+-            return out
+-        outs = []
+-        for s0 in range(0, n, ch):
+-            s1 = min(n, s0 + ch)
+-            xs = ttnn.slice(xm, [0, 0, s0, 0], [1, 1, s1, HID])
+-            rs = ttnn.slice(x, [0, 0, s0, 0], [1, 1, s1, HID])
+-            h = self._mm(xs, blk["ff1"], swiglu=True)
+-            ttnn.deallocate(xs)
+-            outs.append(self._mm_addcmul(h, blk["ff2"], rs, gate))
+-            ttnn.deallocate(h)
+-            ttnn.deallocate(rs)
+-        ttnn.deallocate(xm)
+-        ttnn.deallocate(x)
+-        o = ttnn.concat(outs, dim=2)
+-        for t in outs:
+-            ttnn.deallocate(t)
+-        return o
+-
+-    # ---------------- forward ----------------
+-    def block(self, i, xv, xj, mv, mj):
+-        """mv: 6 device tensors [1,1,1,D] (A1,B1,G1,A2,B2,G2) for V; mj: 6 device tensors [1,1,L,D] for J."""
+-        blk = self.blocks[i]
+-        A1v, B1v, G1v, A2v, B2v, G2v = mv
+-        A1j, B1j, G1j, A2j, B2j, G2j = mj
+-        # --- attention ---
+-        self._t()
+-        hv = self._rms(xv, A1v, B1v)
+-        qkv_v = self._mm(hv, blk["qkv"])
+-        ttnn.deallocate(hv)
+-        self._t("v_norm_qkv")
+-        qv, kv, vv = self._heads(qkv_v, blk["qn"], blk["kn"], self.cos_v, self.sin_v)
+-        self._t("v_heads_rope")
+-
+-        nj = self._rms(xj)
+-        hj = ttnn.addcmul(B1j, nj, A1j)
+-        ttnn.deallocate(nj)
+-        qkv_j = self._mm(hj, blk["qkv"])
+-        ttnn.deallocate(hj)
+-        qj, kj, vj = self._heads(qkv_j, blk["qn"], blk["kn"], self.cos_j, self.sin_j)
+-        self._t("j_attn_in")
+-
+-        ov, oj = ttnn.transformer.joint_scaled_dot_product_attention(
+-            qv, kv, vv, qj, kj, vj, joint_strategy="rear", program_config=self.sdpa_cfg,
+-            compute_kernel_config=self.ck_sdpa,
+-        )
+-        self._t("sdpa")
+-        for t in (qv, kv, vv, qj, kj, vj):
+-            ttnn.deallocate(t)
+-        ov2 = ttnn.experimental.nlp_concat_heads(ov, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+-        ttnn.deallocate(ov)
+-        oj2 = ttnn.experimental.nlp_concat_heads(oj, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+-        ttnn.deallocate(oj)
+-        xv2 = self._mm_addcmul(ov2, blk["out"], xv, G1v)
+-        ttnn.deallocate(ov2)
+-        ttnn.deallocate(xv)
+-        self._t("v_out")
+-        aj = self._mm(oj2, blk["out"])
+-        ttnn.deallocate(oj2)
+-        xj2 = ttnn.addcmul(xj, aj, G1j)
+-        ttnn.deallocate(aj)
+-        ttnn.deallocate(xj)
+-        # --- feed-forward ---
+-        self._t("j_out")
+-        hv = self._rms(xv2, A2v, B2v)
+-        xv3 = self._ffn_v(hv, xv2, blk, G2v)
+-        self._t("v_ffn")
+-        nj = self._rms(xj2)
+-        hj = ttnn.addcmul(B2j, nj, A2j)
+-        ttnn.deallocate(nj)
+-        fj = self._mm(hj, blk["ff1"], swiglu=True)
+-        ttnn.deallocate(hj)
+-        fj2 = self._mm(fj, blk["ff2"])
+-        ttnn.deallocate(fj)
+-        xj3 = ttnn.addcmul(xj2, fj2, G2j)
+-        ttnn.deallocate(fj2)
+-        ttnn.deallocate(xj2)
+-        self._t("j_ffn")
+-        return xv3, xj3
+-
+-    def upload_mods(self, tab_v, tab_j):
+-        """tab_v: [6, D] torch (folded, V row); tab_j: [K, 6, D] torch (folded, the J rows' distinct AdaLN rows).
+-
+-        Returns device lists (mv, mj). J rows are expanded on the card: onehot [L,K] @ tab_j[:, k] -> [L, D].
+-        """
+-        dev = self.dev
+-        mv = [ttnn.from_torch(tab_v[k].view(1, 1, 1, HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=dev)
+-              for k in range(6)]
+-        K = self.j_onehot.shape[-1]
+-        tj = torch.zeros(K, 6, HID)
+-        tj[: tab_j.shape[0]] = tab_j
+-        mj = []
+-        for k in range(6):
+-            t = ttnn.from_torch(tj[:, k].reshape(1, 1, K, HID).contiguous(), dtype=ttnn.bfloat16,
+-                                layout=ttnn.TILE_LAYOUT, device=dev)
+-            mj.append(ttnn.matmul(self.j_onehot, t, dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi))
+-            ttnn.deallocate(t)
+-        return mv, mj
+-
+-    def upload_step_mods(self, tv_all, tj_all):
+-        """One upload per step (H3_STEP_MODS=1): tv_all [nb, 6, D] (V row), tj_all [nb, K, 6, D] (J rows' distinct
+-        AdaLN rows, K <= 32). The per-block tensors are cut on the card in block_mods()."""
+-        dev = self.dev
+-        nb = tv_all.shape[0]
+-        self._tv = ttnn.from_torch(tv_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16), dtype=ttnn.bfloat16,
+-                                   layout=ttnn.TILE_LAYOUT, device=dev)
+-        K = tj_all.shape[1]
+-        tj = torch.zeros(nb, 32, 6 * HID, dtype=torch.bfloat16)
+-        tj[:, :K] = tj_all.reshape(nb, K, 6 * HID).to(torch.bfloat16)
+-        self._tj = ttnn.from_torch(tj.reshape(1, 1, nb * 32, 6 * HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
+-                                   device=dev)
+-
+-    def free_step_mods(self):
+-        self.free([self._tv, self._tj])
+-
+-    def block_mods(self, k):
+-        mv = [ttnn.slice(self._tv, [0, 0, k * 6 + m, 0], [1, 1, k * 6 + m + 1, HID]) for m in range(6)]
+-        t = ttnn.slice(self._tj, [0, 0, k * 32, 0], [1, 1, k * 32 + 32, 6 * HID])
+-        allj = ttnn.matmul(self.j_onehot, t, dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
+-        ttnn.deallocate(t)
+-        L = allj.shape[-2]
+-        mj = [ttnn.slice(allj, [0, 0, 0, m * HID], [1, 1, L, (m + 1) * HID]) for m in range(6)]
+-        ttnn.deallocate(allj)
+-        return mv, mj
+-
+-    @staticmethod
+-    def free(ts):
+-        for t in ts:
+-            ttnn.deallocate(t)
+-
+-    def proj_in_v(self, lat_rows):
+-        """lat_rows torch [Nv, 96] fp32 -> V hidden [1,1,Nv,D] bf16 (fp32 math)."""
+-        x = ttnn.from_torch(lat_rows.view(1, 1, *lat_rows.shape).float(), dtype=ttnn.float32, layout=ttnn.TILE_LAYOUT,
+-                            device=self.dev)
+-        y = ttnn.linear(x, self.io["pin_w"], bias=self.io["pin_b"], dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
+-        ttnn.deallocate(x)
+-        return y
+-
+-    def head(self, xv, xj, a_rows, mod_v, mod_a):
+-        """Final norm + output heads. mod_v / mod_a: [2, D] torch (A, B folded) for the V rows / audio rows.
+-        Returns torch (video velocity [Nv, 96], audio velocity [A, 32]) fp32."""
+-        dev = self.dev
+-
+-        def up(t):
+-            return ttnn.from_torch(t.view(1, 1, 1, HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=dev)
+-
+-        av, bv = up(mod_v[0]), up(mod_v[1])
+-        hv = self._rms(xv, av, bv)
+-        yv = ttnn.linear(hv, self.io["pout_w"], bias=self.io["pout_b"], dtype=ttnn.float32,
+-                         compute_kernel_config=self.ck_hi)
+-        ttnn.deallocate(hv)
+-        xa = ttnn.slice(xj, [0, 0, 0, 0], [1, 1, a_rows, HID])
+-        aa, ba = up(mod_a[0]), up(mod_a[1])
+-        ha = self._rms(xa, aa, ba)
+-        ya = ttnn.linear(ha, self.io["apout_w"], bias=self.io["apout_b"], dtype=ttnn.float32,
+-                         compute_kernel_config=self.ck_hi)
+-        self.free([av, bv, aa, ba, xa, ha])
+-        tv = ttnn.to_torch(yv).reshape(-1, yv.shape[-1])[: self.Nv]
+-        ta = ttnn.to_torch(ya).reshape(-1, ya.shape[-1])[:a_rows]
+-        self.free([yv, ya])
+-        return tv, ta
++# SPDX-License-Identifier: Apache-2.0
++"""MiniMax H3 Omni-Transformer on one Blackhole p150a (ep6/h3).
++
++Single-stream DiT, 50 blocks, width 5376, 56 heads x 128, SwiGLU 14336, no cross-attention. The packed sequence is
++split into two row groups that never mix outside attention:
++
++  V = the generated video rows (one AdaLN row: target video at t_video), ~37k rows at 768p / 124 frames;
++  J = everything else (audio rows, keyframe/condition rows, text rows), a few thousand rows with per-row AdaLN.
++
++Row-wise work (norms, modulation, projections, FFN, gates) runs per group; attention is one joint SDPA over V+J
++(non-causal, one document, padding masked by the logical lengths). Attention is permutation-invariant given per-row
++RoPE, so the group order differs from the reference packing without changing the math.
++
++AdaLN: the 13B AdaLN projection weights stay on the host (they only depend on the timestep); the host uploads one
++small modulation table per block and step, with the RMSNorm weight folded in (A = w * (1 + scale), B = shift).
++
++RoPE: H3 rotates the first 96 of 128 head channels with the rotate-half convention. Q/K output channels (and the
++QK-norm weights) are permuted per head at load so the fast interleaved rotary_embedding_llama kernel applies; the
++last 32 channels get cos = 1, sin = 0.
++"""
++from __future__ import annotations
++
++import math
++import os
++import time
++
++import torch
++
++import ttnn
++
++from ....utils.matmul import get_matmul_config
++from ....utils.mochi import get_rot_transformation_mat
++from ....utils.tensor import prepare_for_fused_swiglu
++
++TILE = 32
++HID = 5376
++NH = 56
++HD = 128
++FFN = 14336
++ROT = 96  # 2 * 3 * rope_freq_dim
++
++_ENV = os.environ.get
++
++
++def _pad(n, m=TILE):
++    return (n + m - 1) // m * m
++
++
++def _qk_perm():
++    p = torch.arange(HD)
++    p[0:ROT:2] = torch.arange(ROT // 2)
++    p[1:ROT:2] = torch.arange(ROT // 2, ROT)
++    return p
++
++
++QK_PERM = _qk_perm()
++
++
++def rope_tables(position_ids, rope_freq_dim=16, theta=10000.0):
++    """position_ids (S, 3) float64 -> cos, sin (S, 128) fp32 in the permuted (interleaved) channel order."""
++    inv = 1.0 / (theta ** (torch.arange(0, 2 * rope_freq_dim, 2, dtype=torch.float32) / (2 * rope_freq_dim)))
++    pos = position_ids.to(torch.float32)
++    f = pos.unsqueeze(-1) * inv.view(1, 1, -1)  # (S, 3, 16), same fp32 math as the reference
++    f = torch.cat(f.unbind(1), dim=-1)  # (S, 48)
++    S = f.shape[0]
++    cos = torch.ones(S, HD)
++    sin = torch.zeros(S, HD)
++    c, s = f.cos(), f.sin()
++    cos[:, 0:ROT:2] = c
++    cos[:, 1:ROT:2] = c
++    sin[:, 0:ROT:2] = s
++    sin[:, 1:ROT:2] = s
++    return cos, sin
++
++
++class H3Config:
++    def __init__(self):
++        fid = {"lofi": ttnn.MathFidelity.LoFi, "hifi2": ttnn.MathFidelity.HiFi2, "hifi4": ttnn.MathFidelity.HiFi4}
++        self.wdtype = {"bf8": ttnn.bfloat8_b, "bf4": ttnn.bfloat4_b, "bf16": ttnn.bfloat16}[_ENV("H3_WDTYPE", "bf8")]
++        self.mm_fid = fid[_ENV("H3_MM_FID", "hifi2")]
++        self.sdpa_fid = fid[_ENV("H3_SDPA_FID", "hifi2")]
++        self.q_chunk = int(_ENV("H3_QCHUNK", "256"))
++        self.k_chunk = int(_ENV("H3_KCHUNK", "256"))
++        self.ffn_chunk = int(_ENV("H3_FFN_CHUNK", "8192"))  # rows per FFN slice (bounds the 14336-wide intermediate)
++        self.act_bf8_qkv = _ENV("H3_QKV_BF8") == "1"  # bf8 q/k/v into SDPA (Ep4 Wan "L4" lever)
++
++
++class H3Transformer:
++    def __init__(self, device, weights, cache_dir, nblocks=50, cfg=None, log=print):
++        self.dev = device
++        self.W = weights  # StWeights over transformer/
++        self.cache = cache_dir
++        os.makedirs(cache_dir, exist_ok=True)
++        self.nb = nblocks
++        self.cfg = cfg or H3Config()
++        self.log = log
++        arch = device.arch()
++        self.ck_mm = ttnn.init_device_compute_kernel_config(
++            arch, math_fidelity=self.cfg.mm_fid, math_approx_mode=False, fp32_dest_acc_en=True, packer_l1_acc=True
++        )
++        self.ck_hi = ttnn.init_device_compute_kernel_config(
++            arch, math_fidelity=ttnn.MathFidelity.HiFi4, math_approx_mode=False, fp32_dest_acc_en=True,
++            packer_l1_acc=True,
++        )
++        self.ck_norm = ttnn.init_device_compute_kernel_config(
++            arch, math_fidelity=ttnn.MathFidelity.HiFi4, math_approx_mode=False, fp32_dest_acc_en=True,
++            packer_l1_acc=False,
++        )
++        self.ck_sdpa = ttnn.init_device_compute_kernel_config(
++            arch, math_fidelity=self.cfg.sdpa_fid, math_approx_mode=False, fp32_dest_acc_en=False
++        )
++        self.grid = device.compute_with_storage_grid_size()
++        self.sdpa_cfg = ttnn.SDPAProgramConfig(
++            compute_with_storage_grid_size=self.grid, q_chunk_size=self.cfg.q_chunk, k_chunk_size=self.cfg.k_chunk,
++            exp_approx_mode=False,
++        )
++        self.trans_mat = ttnn.from_torch(get_rot_transformation_mat(), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
++                                         device=device)
++        self.prof = {} if _ENV("H3_PROF") == "1" else None
++        self._pt = None
++        self.blocks = []
++        self.host = {}  # small host-side tensors (norm weights for the modulation fold)
++        t0 = time.time()
++        for i in range(nblocks):
++            self.blocks.append(self._load_block(i))
++            if i % 10 == 9:
++                log(f"[h3tt] blocks 0..{i} on card, {time.time() - t0:.1f}s")
++        self._load_io()
++        log(f"[h3tt] weights on card in {time.time() - t0:.1f}s")
++
++    # ---------------- weights ----------------
++    def _tt(self, name, make, dtype, layout=ttnn.TILE_LAYOUT):
++        """Cached device tensor: `make()` builds the torch tensor only when the cache file is missing."""
++        tag = {ttnn.bfloat8_b: "bf8", ttnn.bfloat4_b: "bf4", ttnn.bfloat16: "bf16", ttnn.float32: "fp32"}[dtype]
++        path = os.path.join(self.cache, f"{name}.{tag}.tensorbin")
++        if os.path.exists(path):
++            return ttnn.load_tensor(path, device=self.dev)
++        t = ttnn.from_torch(make(), dtype=dtype, layout=layout)
++        ttnn.dump_tensor(path, t)
++        return ttnn.to_device(t, self.dev, memory_config=ttnn.DRAM_MEMORY_CONFIG)
++
++    def _load_block(self, i):
++        W = self.W
++        p = f"transformer_blocks.{i}."
++        wd = self.cfg.wdtype
++        if str(i) in _ENV("H3_BF16_BLOCKS", "").split(","):
++            wd = ttnn.bfloat16  # precision probe: these blocks keep bf16 weights
++
++        def qkv():
++            q = W.get(p + "attn.to_q.weight").float()
++            k = W.get(p + "attn.to_k.weight").float()
++            v = W.get(p + "attn.to_v.weight").float()
++            q = q.view(NH, HD, HID)[:, QK_PERM].reshape(NH * HD, HID)
++            k = k.view(NH, HD, HID)[:, QK_PERM].reshape(NH * HD, HID)
++            return torch.cat([q, k, v], 0).T.contiguous()
++
++        def out():
++            return W.get(p + "attn.to_out.0.weight").float().T.contiguous()
++
++        def ff1():
++            w = W.get(p + "ff.net.0.proj.weight").float().T.contiguous()  # [HID, 2*FFN] = [up | gate]
++            return prepare_for_fused_swiglu(w, ndev=1)
++
++        def ff2():
++            return W.get(p + "ff.net.2.weight").float().T.contiguous()
++
++        def qn():
++            return W.get(p + "attn.norm_q.weight").float()[QK_PERM].reshape(1, HD)
++
++        def kn():
++            return W.get(p + "attn.norm_k.weight").float()[QK_PERM].reshape(1, HD)
++
++        blk = {
++            "qkv": self._tt(f"b{i}.qkv", qkv, wd),
++            "out": self._tt(f"b{i}.out", out, wd),
++            "ff1": self._tt(f"b{i}.ff1", ff1, wd),
++            "ff2": self._tt(f"b{i}.ff2", ff2, wd),
++            "qn": self._tt(f"b{i}.qn", qn, ttnn.bfloat16),
++            "kn": self._tt(f"b{i}.kn", kn, ttnn.bfloat16),
++        }
++        self.host[i] = (W.get(p + "norm1.weight").float(), W.get(p + "norm2.weight").float())
++        return blk
++
++    def _load_io(self):
++        W = self.W
++        f32 = ttnn.float32
++        self.io = {
++            "pin_w": self._tt("proj_in.w", lambda: W.get("proj_in.weight").float().T.contiguous(), f32),
++            "pin_b": self._tt("proj_in.b", lambda: W.get("proj_in.bias").float().reshape(1, -1), f32),
++            "pout_w": self._tt("proj_out.w", lambda: W.get("proj_out.weight").float().T.contiguous(), f32),
++            "pout_b": self._tt("proj_out.b", lambda: W.get("proj_out.bias").float().reshape(1, -1), f32),
++            "apout_w": self._tt("aproj_out.w", lambda: W.get("audio_proj_out.weight").float().T.contiguous(), f32),
++            "apout_b": self._tt("aproj_out.b", lambda: W.get("audio_proj_out.bias").float().reshape(1, -1), f32),
++        }
++        self.norm_out_w = W.get("norm_out.norm.weight").float()
++
++    # ---------------- request setup ----------------
++    def setup_request(self, layout):
++        """layout: dict with v_pos (Nv,3), j_pos (L,3), j_onehot (L, K<=32) built by the runner."""
++        dev = self.dev
++        Nv = layout["v_pos"].shape[0]
++        L = layout["j_pos"].shape[0]
++        self.Nv, self.L = Nv, L
++        cv, sv = rope_tables(layout["v_pos"])
++        cj, sj = rope_tables(layout["j_pos"])
++
++        def up(t, dtype=ttnn.bfloat16):
++            return ttnn.from_torch(t, dtype=dtype, layout=ttnn.TILE_LAYOUT, device=dev)
++
++        self.cos_v, self.sin_v = up(cv.view(1, 1, Nv, HD)), up(sv.view(1, 1, Nv, HD))
++        self.cos_j, self.sin_j = up(cj.view(1, 1, L, HD)), up(sj.view(1, 1, L, HD))
++        self.j_onehot = up(layout["j_onehot"].view(1, 1, L, -1).float())
++
++    # ---------------- helpers ----------------
++    def _t(self, label=None):
++        """H3_PROF=1: synchronize and charge the time since the last mark to `label`."""
++        if self.prof is None:
++            return
++        ttnn.synchronize_device(self.dev)
++        now = time.time()
++        if label is not None and self._pt is not None:
++            self.prof[label] = self.prof.get(label, 0.0) + now - self._pt
++        self._pt = now
++
++    def _mm(self, x, w, bias=None, dtype=ttnn.bfloat16, ck=None, swiglu=False):
++        M, K, N = x.padded_shape[-2], x.padded_shape[-1], w.padded_shape[-1]
++        if swiglu:
++            N = N  # fused output is N/2, the blocking is chosen on the weight width
++        cfg = get_matmul_config(M, K, N, self.grid)
++        return ttnn.experimental.minimal_matmul(
++            input_tensor=x, weight_tensor=w, bias_tensor=bias, config=cfg, compute_kernel_config=ck or self.ck_mm,
++            dtype=dtype, fuse_swiglu=swiglu,
++        )
++
++    def _mm_addcmul(self, x, w, residual, gate):
++        """residual + (x @ w) * gate, gate [1,1,1,D] broadcast (V group)."""
++        M, K, N = x.padded_shape[-2], x.padded_shape[-1], w.padded_shape[-1]
++        cfg = get_matmul_config(M, K, N, self.grid)
++        if w.dtype == ttnn.bfloat16:  # the fused op needs weight tile size == residual tile size
++            return ttnn.experimental.dit_minimal_matmul_addcmul_fused(
++                x, w, 1.0, residual, gate, bias_tensor=None, config=cfg, compute_kernel_config=self.ck_mm,
++                dtype=ttnn.bfloat16,
++            )
++        y = self._mm(x, w)
++        out = ttnn.addcmul(residual, y, gate)
++        ttnn.deallocate(y)
++        return out
++
++    def _rms(self, x, w=None, b=None, eps=1e-5):
++        return ttnn.experimental.dit_rms_norm_unary_fused(
++            x, weight=w, bias=b, epsilon=eps, compute_kernel_config=self.ck_norm
++        )
++
++    def _heads(self, qkv, qn, kn, cos, sin):
++        q, k, v = ttnn.experimental.nlp_create_qkv_heads(
++            qkv, num_heads=NH, num_kv_heads=NH, transpose_k_heads=False, memory_config=ttnn.DRAM_MEMORY_CONFIG
++        )
++        ttnn.deallocate(qkv)
++        q2 = self._rms(q, qn)
++        ttnn.deallocate(q)
++        k2 = self._rms(k, kn)
++        ttnn.deallocate(k)
++        q3 = ttnn.experimental.rotary_embedding_llama(q2, cos, sin, self.trans_mat, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(q2)
++        k3 = ttnn.experimental.rotary_embedding_llama(k2, cos, sin, self.trans_mat, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(k2)
++        if self.cfg.act_bf8_qkv:
++            q3b, k3b, vb = (ttnn.typecast(t, ttnn.bfloat8_b) for t in (q3, k3, v))
++            for t in (q3, k3, v):
++                ttnn.deallocate(t)
++            return q3b, k3b, vb
++        return q3, k3, v
++
++    def _ffn_v(self, xm, x, blk, gate):
++        """x + gate * ff2(swiglu(ff1(xm))) over row slices of the V group."""
++        n = xm.shape[-2]
++        ch = self.cfg.ffn_chunk
++        if n <= ch:
++            h = self._mm(xm, blk["ff1"], swiglu=True)
++            ttnn.deallocate(xm)
++            out = self._mm_addcmul(h, blk["ff2"], x, gate)
++            ttnn.deallocate(h)
++            ttnn.deallocate(x)
++            return out
++        outs = []
++        for s0 in range(0, n, ch):
++            s1 = min(n, s0 + ch)
++            xs = ttnn.slice(xm, [0, 0, s0, 0], [1, 1, s1, HID])
++            rs = ttnn.slice(x, [0, 0, s0, 0], [1, 1, s1, HID])
++            h = self._mm(xs, blk["ff1"], swiglu=True)
++            ttnn.deallocate(xs)
++            outs.append(self._mm_addcmul(h, blk["ff2"], rs, gate))
++            ttnn.deallocate(h)
++            ttnn.deallocate(rs)
++        ttnn.deallocate(xm)
++        ttnn.deallocate(x)
++        o = ttnn.concat(outs, dim=2)
++        for t in outs:
++            ttnn.deallocate(t)
++        return o
++
++    # ---------------- forward ----------------
++    def block(self, i, xv, xj, mv, mj):
++        """mv: 6 device tensors [1,1,1,D] (A1,B1,G1,A2,B2,G2) for V; mj: 6 device tensors [1,1,L,D] for J."""
++        blk = self.blocks[i]
++        A1v, B1v, G1v, A2v, B2v, G2v = mv
++        A1j, B1j, G1j, A2j, B2j, G2j = mj
++        # --- attention ---
++        self._t()
++        hv = self._rms(xv, A1v, B1v)
++        qkv_v = self._mm(hv, blk["qkv"])
++        ttnn.deallocate(hv)
++        self._t("v_norm_qkv")
++        qv, kv, vv = self._heads(qkv_v, blk["qn"], blk["kn"], self.cos_v, self.sin_v)
++        self._t("v_heads_rope")
++
++        nj = self._rms(xj)
++        hj = ttnn.addcmul(B1j, nj, A1j)
++        ttnn.deallocate(nj)
++        qkv_j = self._mm(hj, blk["qkv"])
++        ttnn.deallocate(hj)
++        qj, kj, vj = self._heads(qkv_j, blk["qn"], blk["kn"], self.cos_j, self.sin_j)
++        self._t("j_attn_in")
++
++        ov, oj = ttnn.transformer.joint_scaled_dot_product_attention(
++            qv, kv, vv, qj, kj, vj, joint_strategy="rear", program_config=self.sdpa_cfg,
++            compute_kernel_config=self.ck_sdpa,
++        )
++        self._t("sdpa")
++        for t in (qv, kv, vv, qj, kj, vj):
++            ttnn.deallocate(t)
++        ov2 = ttnn.experimental.nlp_concat_heads(ov, memory_config=ttnn.DRAM_MEMORY_CONFIG)
++        ttnn.deallocate(ov)
++        oj2 = ttnn.experimental.nlp_concat_heads(oj, memory_config=ttnn.DRAM_MEMORY_CONFIG)
++        ttnn.deallocate(oj)
++        xv2 = self._mm_addcmul(ov2, blk["out"], xv, G1v)
++        ttnn.deallocate(ov2)
++        ttnn.deallocate(xv)
++        self._t("v_out")
++        aj = self._mm(oj2, blk["out"])
++        ttnn.deallocate(oj2)
++        xj2 = ttnn.addcmul(xj, aj, G1j)
++        ttnn.deallocate(aj)
++        ttnn.deallocate(xj)
++        # --- feed-forward ---
++        self._t("j_out")
++        hv = self._rms(xv2, A2v, B2v)
++        xv3 = self._ffn_v(hv, xv2, blk, G2v)
++        self._t("v_ffn")
++        nj = self._rms(xj2)
++        hj = ttnn.addcmul(B2j, nj, A2j)
++        ttnn.deallocate(nj)
++        fj = self._mm(hj, blk["ff1"], swiglu=True)
++        ttnn.deallocate(hj)
++        fj2 = self._mm(fj, blk["ff2"])
++        ttnn.deallocate(fj)
++        xj3 = ttnn.addcmul(xj2, fj2, G2j)
++        ttnn.deallocate(fj2)
++        ttnn.deallocate(xj2)
++        self._t("j_ffn")
++        return xv3, xj3
++
++    def upload_mods(self, tab_v, tab_j):
++        """tab_v: [6, D] torch (folded, V row); tab_j: [K, 6, D] torch (folded, the J rows' distinct AdaLN rows).
++
++        Returns device lists (mv, mj). J rows are expanded on the card: onehot [L,K] @ tab_j[:, k] -> [L, D].
++        """
++        dev = self.dev
++        mv = [ttnn.from_torch(tab_v[k].view(1, 1, 1, HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=dev)
++              for k in range(6)]
++        K = self.j_onehot.shape[-1]
++        tj = torch.zeros(K, 6, HID)
++        tj[: tab_j.shape[0]] = tab_j
++        mj = []
++        for k in range(6):
++            t = ttnn.from_torch(tj[:, k].reshape(1, 1, K, HID).contiguous(), dtype=ttnn.bfloat16,
++                                layout=ttnn.TILE_LAYOUT, device=dev)
++            mj.append(ttnn.matmul(self.j_onehot, t, dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi))
++            ttnn.deallocate(t)
++        return mv, mj
++
++    def upload_step_mods(self, tv_all, tj_all):
++        """One upload per step (H3_STEP_MODS=1): tv_all [nb, 6, D] (V row), tj_all [nb, K, 6, D] (J rows' distinct
++        AdaLN rows, K <= 32). The per-block tensors are cut on the card in block_mods()."""
++        dev = self.dev
++        nb = tv_all.shape[0]
++        self._tv = ttnn.from_torch(tv_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16), dtype=ttnn.bfloat16,
++                                   layout=ttnn.TILE_LAYOUT, device=dev)
++        K = tj_all.shape[1]
++        tj = torch.zeros(nb, 32, 6 * HID, dtype=torch.bfloat16)
++        tj[:, :K] = tj_all.reshape(nb, K, 6 * HID).to(torch.bfloat16)
++        self._tj = ttnn.from_torch(tj.reshape(1, 1, nb * 32, 6 * HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
++                                   device=dev)
++
++    def free_step_mods(self):
++        self.free([self._tv, self._tj])
++
++    def block_mods(self, k):
++        mv = [ttnn.slice(self._tv, [0, 0, k * 6 + m, 0], [1, 1, k * 6 + m + 1, HID]) for m in range(6)]
++        t = ttnn.slice(self._tj, [0, 0, k * 32, 0], [1, 1, k * 32 + 32, 6 * HID])
++        allj = ttnn.matmul(self.j_onehot, t, dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(t)
++        L = allj.shape[-2]
++        mj = [ttnn.slice(allj, [0, 0, 0, m * HID], [1, 1, L, (m + 1) * HID]) for m in range(6)]
++        ttnn.deallocate(allj)
++        return mv, mj
++
++    @staticmethod
++    def free(ts):
++        for t in ts:
++            ttnn.deallocate(t)
++
++    def proj_in_v(self, lat_rows):
++        """lat_rows torch [Nv, 96] fp32 -> V hidden [1,1,Nv,D] bf16 (fp32 math)."""
++        x = ttnn.from_torch(lat_rows.view(1, 1, *lat_rows.shape).float(), dtype=ttnn.float32, layout=ttnn.TILE_LAYOUT,
++                            device=self.dev)
++        y = ttnn.linear(x, self.io["pin_w"], bias=self.io["pin_b"], dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(x)
++        return y
++
++    def head(self, xv, xj, a_rows, mod_v, mod_a):
++        """Final norm + output heads. mod_v / mod_a: [2, D] torch (A, B folded) for the V rows / audio rows.
++        Returns torch (video velocity [Nv, 96], audio velocity [A, 32]) fp32."""
++        dev = self.dev
++
++        def up(t):
++            return ttnn.from_torch(t.view(1, 1, 1, HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=dev)
++
++        av, bv = up(mod_v[0]), up(mod_v[1])
++        hv = self._rms(xv, av, bv)
++        yv = ttnn.linear(hv, self.io["pout_w"], bias=self.io["pout_b"], dtype=ttnn.float32,
++                         compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(hv)
++        xa = ttnn.slice(xj, [0, 0, 0, 0], [1, 1, a_rows, HID])
++        aa, ba = up(mod_a[0]), up(mod_a[1])
++        ha = self._rms(xa, aa, ba)
++        ya = ttnn.linear(ha, self.io["apout_w"], bias=self.io["apout_b"], dtype=ttnn.float32,
++                         compute_kernel_config=self.ck_hi)
++        self.free([av, bv, aa, ba, xa, ha])
++        tv = ttnn.to_torch(yv).reshape(-1, yv.shape[-1])[: self.Nv]
++        ta = ttnn.to_torch(ya).reshape(-1, ya.shape[-1])[:a_rows]
++        self.free([yv, ya])
++        return tv, ta
++
++
++class H3Refiner:
++    """The 2 token-refiner blocks (plain pre-norm attention + SwiGLU over the text rows only, no AdaLN, no RoPE) and
++    the final norm, on the card (H3_REFINER_CARD=1). Replaces ~19 min of host CPU at 22k prompt rows (Ref2VA)."""
++
++    def __init__(self, model: "H3Transformer"):
++        self.m = model
++        W, p0 = model.W, "token_refiner."
++        wd = model.cfg.wdtype
++        self.blocks = []
++        for i in range(2):
++            p = f"{p0}refiner_blocks.{i}."
++
++            def qkv(p=p):
++                q = W.get(p + "attn.to_q.weight").float()
++                k = W.get(p + "attn.to_k.weight").float()
++                v = W.get(p + "attn.to_v.weight").float()
++                return torch.cat([q, k, v], 0).T.contiguous()
++
++            mk = model._tt
++            self.blocks.append(dict(
++                qkv=mk(f"r{i}.qkv", qkv, wd),
++                out=mk(f"r{i}.out", lambda p=p: W.get(p + "attn.to_out.0.weight").float().T.contiguous(), wd),
++                ff1=mk(f"r{i}.ff1", lambda p=p: prepare_for_fused_swiglu(W.get(p + "ff.net.0.proj.weight").float().T.contiguous(), ndev=1), wd),
++                ff2=mk(f"r{i}.ff2", lambda p=p: W.get(p + "ff.net.2.weight").float().T.contiguous(), wd),
++                n1=mk(f"r{i}.n1", lambda p=p: W.get(p + "norm1.weight").float().reshape(1, -1), ttnn.bfloat16),
++                n2=mk(f"r{i}.n2", lambda p=p: W.get(p + "norm2.weight").float().reshape(1, -1), ttnn.bfloat16),
++                qn=mk(f"r{i}.qn", lambda p=p: W.get(p + "attn.norm_q.weight").float().reshape(1, -1), ttnn.bfloat16),
++                kn=mk(f"r{i}.kn", lambda p=p: W.get(p + "attn.norm_k.weight").float().reshape(1, -1), ttnn.bfloat16),
++            ))
++        self.fn = mk("r.final", lambda: W.get(p0 + "final_norm.weight").float().reshape(1, -1), ttnn.bfloat16)
++
++    def __call__(self, ctx):
++        """ctx torch [T, D] (context_embedder output) -> torch [T, D] bf16."""
++        m = self.m
++        T = ctx.shape[0]
++        Tp = _pad(T)
++        dev = m.dev
++        x = ttnn.from_torch(ctx.reshape(1, 1, T, HID).to(torch.bfloat16), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
++                            device=dev)
++        cu = ttnn.from_torch(torch.tensor([0, T, Tp], dtype=torch.int32), dtype=ttnn.uint32,
++                             layout=ttnn.ROW_MAJOR_LAYOUT, device=dev)
++        # plain SDPA with window masks needs smaller chunks than the joint SDPA presets (L1)
++        rcfg = ttnn.SDPAProgramConfig(compute_with_storage_grid_size=m.grid, q_chunk_size=256, k_chunk_size=256,
++                                      exp_approx_mode=False)
++        for b in self.blocks:
++            h = m._rms(x, b["n1"])
++            qkv = m._mm(h, b["qkv"])
++            ttnn.deallocate(h)
++            q, k, v = ttnn.experimental.nlp_create_qkv_heads(qkv, num_heads=NH, num_kv_heads=NH, transpose_k_heads=False,
++                                                             memory_config=ttnn.DRAM_MEMORY_CONFIG)
++            ttnn.deallocate(qkv)
++            q2, k2 = m._rms(q, b["qn"]), m._rms(k, b["kn"])
++            m.free([q, k])
++            o = ttnn.transformer.scaled_dot_product_attention(q2, k2, v, is_causal=False, cu_window_seqlens=cu,
++                                                              program_config=rcfg,
++                                                              compute_kernel_config=m.ck_sdpa)
++            m.free([q2, k2, v])
++            o2 = ttnn.experimental.nlp_concat_heads(o, memory_config=ttnn.DRAM_MEMORY_CONFIG)
++            ttnn.deallocate(o)
++            a = m._mm(o2, b["out"])
++            ttnn.deallocate(o2)
++            x2 = ttnn.add(x, a)
++            m.free([a, x])
++            h = m._rms(x2, b["n2"])
++            f = m._mm(h, b["ff1"], swiglu=True)
++            ttnn.deallocate(h)
++            f2 = m._mm(f, b["ff2"])
++            ttnn.deallocate(f)
++            x = ttnn.add(x2, f2)
++            m.free([f2, x2])
++        y = m._rms(x, self.fn)
++        ttnn.deallocate(x)
++        out = ttnn.to_torch(y).reshape(-1, HID)[:T].to(torch.bfloat16)
++        m.free([y, cu])
++        for b in self.blocks:
++            m.free(list(b.values()))
++        ttnn.deallocate(self.fn)
++        return out
+-- 
+2.54.0
+

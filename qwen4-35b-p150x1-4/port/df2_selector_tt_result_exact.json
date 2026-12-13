@@ -1,0 +1,15 @@
+{
+ "cases": 32,
+ "int_head": false,
+ "exact_inputs": true,
+ "use_ref_ids": false,
+ "id_mismatch_cells": 0,
+ "id_mismatch_cases": 0,
+ "token_mismatch_cells": 0,
+ "index_mismatch_cells": 0,
+ "unary_max_abs": 0.0,
+ "scores_max_abs": 0.03125,
+ "ids_equal": true,
+ "walk_equal": true,
+ "time_s": 1.0421717166900635
+}

@@ -1,0 +1,61 @@
+{
+ "cases": 32,
+ "int_head": true,
+ "id_mismatch_cells": 12,
+ "id_mismatch_cases": 6,
+ "token_mismatch_cells": 1,
+ "index_mismatch_cells": 0,
+ "unary_max_abs": 1.0,
+ "scores_max_abs": 2.88671875,
+ "ids_equal": false,
+ "walk_equal": false,
+ "time_s": 1.031224012374878,
+ "id_mismatch_first": [
+  [
+   4,
+   1,
+   5
+  ],
+  [
+   4,
+   1,
+   6
+  ],
+  [
+   4,
+   3,
+   6
+  ],
+  [
+   4,
+   3,
+   7
+  ],
+  [
+   8,
+   6,
+   0
+  ],
+  [
+   8,
+   6,
+   1
+  ],
+  [
+   19,
+   3,
+   14
+  ],
+  [
+   19,
+   3,
+   15
+  ]
+ ],
+ "token_mismatch_first": [
+  [
+   8,
+   6
+  ]
+ ]
+}

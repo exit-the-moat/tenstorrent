@@ -1,0 +1,21 @@
+{
+ "gemm_f32_ms": 5.22,
+ "gemm_bf16_ms": 3.15,
+ "gemm_bf8_ms": 2.08,
+ "to_torch_bf16_full_ms": 24.77,
+ "to_torch_bf16_slice7_ms": 25.34,
+ "to_torch_f32_slice7_ms": 80.31,
+ "host_sort_ms": 26.11,
+ "host_topk16_ms": 3.95,
+ "host_tie_topk_ms": 4.26,
+ "tie_topk_ids_equal": true,
+ "tie_topk_val_maxdiff": 0.0,
+ "plain_topk_ids_equal": false,
+ "gather2_ms": 0.3,
+ "lattice_ms": 0.17,
+ "select_current_ms": 62.81,
+ "select_v2_f32head_ms": 37.62,
+ "select_v2_bf8head_ms": 34.53,
+ "v2_walk_equal": false,
+ "v2_bf8_walk_equal": false
+}

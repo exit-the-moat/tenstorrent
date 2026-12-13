@@ -1,0 +1,55 @@
+{
+ "cases": 32,
+ "int_head": false,
+ "id_mismatch_cells": 36,
+ "id_mismatch_cases": 11,
+ "token_mismatch_cells": 0,
+ "index_mismatch_cells": 0,
+ "unary_max_abs": 1.0,
+ "scores_max_abs": 4.171875,
+ "ids_equal": false,
+ "walk_equal": true,
+ "time_s": 2.0466225147247314,
+ "id_mismatch_first": [
+  [
+   1,
+   2,
+   10
+  ],
+  [
+   1,
+   2,
+   11
+  ],
+  [
+   1,
+   2,
+   12
+  ],
+  [
+   4,
+   0,
+   4
+  ],
+  [
+   4,
+   0,
+   5
+  ],
+  [
+   5,
+   1,
+   4
+  ],
+  [
+   5,
+   1,
+   5
+  ],
+  [
+   5,
+   2,
+   13
+  ]
+ ]
+}

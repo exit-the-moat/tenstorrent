@@ -1,0 +1,342 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Exit the Moat <no-reply@exit-the-moat.com>
+Date: Thu, 10 Dec 2026 18:38:51 +0100
+Subject: [PATCH] h3: rectangular J-row sharding (H3_SP_SHARD_J=1|auto) for
+ Ref2VA SP=2/SP=4 in h3_fa_bf8 + transformer_h3
+
+---
+ .../transformers/minimax_h3/h3_fa_bf8.py      | 30 ++++++----
+ .../minimax_h3/kernels/h3_fa_bf8_reader.cpp   | 16 ++---
+ .../minimax_h3/kernels/h3_fa_bf8_writer.cpp   | 16 ++---
+ .../transformers/minimax_h3/transformer_h3.py | 58 +++++++++++++++++--
+ 4 files changed, 89 insertions(+), 31 deletions(-)
+
+diff --git a/models/tt_dit/models/transformers/minimax_h3/h3_fa_bf8.py b/models/tt_dit/models/transformers/minimax_h3/h3_fa_bf8.py
+index 0552af8a9..2fea6ba0f 100644
+--- a/models/tt_dit/models/transformers/minimax_h3/h3_fa_bf8.py
++++ b/models/tt_dit/models/transformers/minimax_h3/h3_fa_bf8.py
+@@ -51,6 +51,7 @@ def h3_fa_bf8(
+     mcast_mode: str = "col5",
+     scale: float | None = None,
+     logical_nk_v: int | None = None,
++    logical_nk_j: int | None = None,
+ ):
+     """Run custom 110-core Blackhole FlashAttention on bfloat8_b TILE inputs [1, NH, S, 128].
+ 
+@@ -72,18 +73,23 @@ def h3_fa_bf8(
+     if is_joint:
+         assert kj is not None and vj is not None
+         assert int(qj.shape[1]) == NH and int(qj.shape[3]) == 128
+-        Nj = int(qj.shape[2])
+-        assert int(kj.shape[2]) == Nj and int(vj.shape[2]) == Nj
+-        j_tiles = (Nj + 31) // 32
+-        j_partial = Nj % 32
++        Nq_j = int(qj.shape[2])
++        Nk_j = int(logical_nk_j) if logical_nk_j is not None else int(kj.shape[2])
++        assert int(kj.shape[2]) == int(vj.shape[2])
++        q_j_tiles = (Nq_j + 31) // 32
++        k_j_tiles = (Nk_j + 31) // 32
++        k_j_stride_tiles = int(kj.padded_shape[2]) // 32
++        j_partial = Nk_j % 32
+     else:
+-        Nj = 0
+-        j_tiles = 0
++        Nq_j = 0
++        q_j_tiles = 0
++        k_j_tiles = 0
++        k_j_stride_tiles = 0
+         j_partial = 0
+         qj, kj, vj = qv, kv, vv
+ 
+-    total_q_tiles = q_v_tiles + (j_tiles if is_joint else 0)
+-    total_k_tiles = k_v_tiles + (j_tiles if is_joint else 0)
++    total_q_tiles = q_v_tiles + (q_j_tiles if is_joint else 0)
++    total_k_tiles = k_v_tiles + (k_j_tiles if is_joint else 0)
+     q_num_chunks = (total_q_tiles + q_chunk_tiles - 1) // q_chunk_tiles
+     k_num_chunks = (total_k_tiles + k_chunk_tiles - 1) // k_chunk_tiles
+ 
+@@ -92,7 +98,7 @@ def h3_fa_bf8(
+     )
+     if is_joint:
+         oj = ttnn.allocate_tensor_on_device(
+-            ttnn.Shape([1, NH, Nj, 128]), ttnn.bfloat16, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG
++            ttnn.Shape([1, NH, Nq_j, 128]), ttnn.bfloat16, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG
+         )
+     else:
+         oj = ov
+@@ -209,7 +215,7 @@ def h3_fa_bf8(
+         runtime_args=rt_rw,
+         common_runtime_args=[
+             qv.buffer_address(), kv.buffer_address(), qj.buffer_address(), kj.buffer_address(),
+-            q_v_tiles, k_v_tiles, j_tiles, q_num_chunks, k_num_chunks, q_groups_head, k_v_stride_tiles,
++            q_v_tiles, k_v_tiles, q_j_tiles, q_num_chunks, k_num_chunks, q_groups_head, k_v_stride_tiles, k_j_tiles, k_j_stride_tiles,
+         ],
+         config=ttnn.ReaderConfigDescriptor(),
+     )
+@@ -221,7 +227,7 @@ def h3_fa_bf8(
+         runtime_args=rt_rw,
+         common_runtime_args=[
+             vv.buffer_address(), ov.buffer_address(), vj.buffer_address(), oj.buffer_address(),
+-            q_v_tiles, k_v_tiles, j_tiles, q_num_chunks, k_num_chunks, q_groups_head, k_v_stride_tiles,
++            q_v_tiles, k_v_tiles, q_j_tiles, q_num_chunks, k_num_chunks, q_groups_head, k_v_stride_tiles, k_j_tiles, k_j_stride_tiles,
+         ],
+         config=ttnn.WriterConfigDescriptor(),
+     )
+@@ -231,7 +237,7 @@ def h3_fa_bf8(
+         core_ranges=crs,
+         compile_time_args=ct_c,
+         runtime_args=rt_c,
+-        common_runtime_args=[q_v_tiles, k_v_tiles, j_tiles, q_num_chunks, k_num_chunks, q_groups_head],
++        common_runtime_args=[q_v_tiles, k_v_tiles, k_j_tiles, q_num_chunks, k_num_chunks, q_groups_head],
+         config=ttnn.ComputeConfigDescriptor(
+             math_fidelity=fid_map[math_fidelity],
+             fp32_dest_acc_en=False,
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_reader.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_reader.cpp
+index 03340665d..1cc634291 100644
+--- a/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_reader.cpp
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_reader.cpp
+@@ -51,11 +51,13 @@ void kernel_main() {
+     const uint32_t kj_addr        = get_common_arg_val<uint32_t>(3);
+     const uint32_t q_v_tiles      = get_common_arg_val<uint32_t>(4);  // ceil(Nq_v / 32)
+     const uint32_t k_v_tiles      = get_common_arg_val<uint32_t>(5);  // ceil(Nk_v / 32)
+-    const uint32_t j_tiles        = get_common_arg_val<uint32_t>(6);  // ceil(Nj / 32) (0 if !IS_JOINT)
++    const uint32_t q_j_tiles      = get_common_arg_val<uint32_t>(6);  // ceil(Nq_j / 32) (0 if !IS_JOINT)
+     const uint32_t q_num_chunks   = get_common_arg_val<uint32_t>(7);
+     const uint32_t k_num_chunks   = get_common_arg_val<uint32_t>(8);
+     const uint32_t q_groups_head  = get_common_arg_val<uint32_t>(9);
+     const uint32_t k_v_stride_t   = get_common_arg_val<uint32_t>(10);
++    const uint32_t k_j_tiles      = get_common_arg_val<uint32_t>(11);
++    const uint32_t k_j_stride_t   = get_common_arg_val<uint32_t>(12);
+ 
+     const uint32_t x         = get_arg_val<uint32_t>(0);
+     const uint32_t y         = get_arg_val<uint32_t>(1);
+@@ -123,8 +125,8 @@ void kernel_main() {
+     const auto qj_acc = TensorAccessor(qj_a, qj_addr);
+     const auto kj_acc = TensorAccessor(kj_a, kj_addr);
+ 
+-    const uint32_t total_q_tiles = q_v_tiles + (IS_JOINT ? j_tiles : 0u);
+-    const uint32_t total_k_tiles = k_v_tiles + (IS_JOINT ? j_tiles : 0u);
++    const uint32_t total_q_tiles = q_v_tiles + (IS_JOINT ? q_j_tiles : 0u);
++    const uint32_t total_k_tiles = k_v_tiles + (IS_JOINT ? k_j_tiles : 0u);
+     const uint32_t total_groups  = NH * q_groups_head;
+     constexpr uint32_t NUM_RECV  = MCAST_N - 1u;
+ 
+@@ -148,7 +150,7 @@ void kernel_main() {
+                         q_ptr += TB;
+                     }
+                 } else if (IS_JOINT && tr < total_q_tiles) {
+-                    const uint32_t tid0 = (h * j_tiles + (tr - q_v_tiles)) * DHT;
++                    const uint32_t tid0 = (h * q_j_tiles + (tr - q_v_tiles)) * DHT;
+                     for (uint32_t d = 0; d < DHT; ++d) {
+                         noc_async_read_page(tid0 + d, qj_acc, q_ptr);
+                         q_ptr += TB;
+@@ -181,7 +183,7 @@ void kernel_main() {
+                             noc_async_read_page(tid0 + d, kv_acc, k_base + (d * SK_T + kt) * TB);
+                         }
+                     } else if (IS_JOINT && tr < total_k_tiles) {
+-                        const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                        const uint32_t tid0 = (h * k_j_stride_t + (tr - k_v_tiles)) * DHT;
+                         for (uint32_t d = 0; d < DHT; ++d) {
+                             noc_async_read_page(tid0 + d, kj_acc, k_base + (d * SK_T + kt) * TB);
+                         }
+@@ -205,7 +207,7 @@ void kernel_main() {
+                             noc_async_read_page(tid0 + 0u, kv_acc, k_base + (0u * SK_T + kt) * TB);
+                             noc_async_read_page(tid0 + 1u, kv_acc, k_base + (1u * SK_T + kt) * TB);
+                         } else if (IS_JOINT && tr < total_k_tiles) {
+-                            const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                            const uint32_t tid0 = (h * k_j_stride_t + (tr - k_v_tiles)) * DHT;
+                             noc_async_read_page(tid0 + 0u, kj_acc, k_base + (0u * SK_T + kt) * TB);
+                             noc_async_read_page(tid0 + 1u, kj_acc, k_base + (1u * SK_T + kt) * TB);
+                         } else {
+@@ -233,7 +235,7 @@ void kernel_main() {
+                             noc_async_read_page(tid0 + 2u, kv_acc, k_half1 + (0u * SK_T + kt) * TB);
+                             noc_async_read_page(tid0 + 3u, kv_acc, k_half1 + (1u * SK_T + kt) * TB);
+                         } else if (IS_JOINT && tr < total_k_tiles) {
+-                            const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                            const uint32_t tid0 = (h * k_j_stride_t + (tr - k_v_tiles)) * DHT;
+                             noc_async_read_page(tid0 + 2u, kj_acc, k_half1 + (0u * SK_T + kt) * TB);
+                             noc_async_read_page(tid0 + 3u, kj_acc, k_half1 + (1u * SK_T + kt) * TB);
+                         } else {
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_writer.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_writer.cpp
+index 2b5dfbb31..4784d575c 100644
+--- a/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_writer.cpp
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_writer.cpp
+@@ -26,11 +26,13 @@ void kernel_main() {
+     const uint32_t oj_addr        = get_common_arg_val<uint32_t>(3);
+     const uint32_t q_v_tiles      = get_common_arg_val<uint32_t>(4);
+     const uint32_t k_v_tiles      = get_common_arg_val<uint32_t>(5);
+-    const uint32_t j_tiles        = get_common_arg_val<uint32_t>(6);
++    const uint32_t q_j_tiles      = get_common_arg_val<uint32_t>(6);
+     const uint32_t q_num_chunks   = get_common_arg_val<uint32_t>(7);
+     const uint32_t k_num_chunks   = get_common_arg_val<uint32_t>(8);
+     const uint32_t q_groups_head  = get_common_arg_val<uint32_t>(9);
+     const uint32_t k_v_stride_t   = get_common_arg_val<uint32_t>(10);
++    const uint32_t k_j_tiles      = get_common_arg_val<uint32_t>(11);
++    const uint32_t k_j_stride_t   = get_common_arg_val<uint32_t>(12);
+ 
+     const uint32_t x         = get_arg_val<uint32_t>(0);
+     const uint32_t y         = get_arg_val<uint32_t>(1);
+@@ -78,8 +80,8 @@ void kernel_main() {
+     const auto vj_acc = TensorAccessor(vj_a, vj_addr);
+     const auto oj_acc = TensorAccessor(oj_a, oj_addr);
+ 
+-    const uint32_t total_q_tiles = q_v_tiles + (IS_JOINT ? j_tiles : 0u);
+-    const uint32_t total_k_tiles = k_v_tiles + (IS_JOINT ? j_tiles : 0u);
++    const uint32_t total_q_tiles = q_v_tiles + (IS_JOINT ? q_j_tiles : 0u);
++    const uint32_t total_k_tiles = k_v_tiles + (IS_JOINT ? k_j_tiles : 0u);
+     const uint32_t total_groups  = NH * q_groups_head;
+     constexpr uint32_t NUM_RECV  = MCAST_N - 1u;
+ 
+@@ -106,7 +108,7 @@ void kernel_main() {
+                             v_ptr += TB;
+                         }
+                     } else if (IS_JOINT && tr < total_k_tiles) {
+-                        const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                        const uint32_t tid0 = (h * k_j_stride_t + (tr - k_v_tiles)) * DHT;
+                         for (uint32_t d = 0; d < DHT; ++d) {
+                             noc_async_read_page(tid0 + d, vj_acc, v_ptr);
+                             v_ptr += TB;
+@@ -135,7 +137,7 @@ void kernel_main() {
+                                 v_ptr += TB;
+                             }
+                         } else if (IS_JOINT && tr < total_k_tiles) {
+-                            const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                            const uint32_t tid0 = (h * k_j_stride_t + (tr - k_v_tiles)) * DHT;
+                             for (uint32_t d = 0; d < DHT; ++d) {
+                                 noc_async_read_page(tid0 + d, vj_acc, v_ptr);
+                                 v_ptr += TB;
+@@ -170,7 +172,7 @@ void kernel_main() {
+                                 v_ptr += TB;
+                             }
+                         } else if (IS_JOINT && tr < total_k_tiles) {
+-                            const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                            const uint32_t tid0 = (h * k_j_stride_t + (tr - k_v_tiles)) * DHT;
+                             for (uint32_t d = 0; d < DHT; ++d) {
+                                 noc_async_read_page(tid0 + d, vj_acc, v_ptr);
+                                 v_ptr += TB;
+@@ -218,7 +220,7 @@ void kernel_main() {
+                             o_ptr += OUT_TB;
+                         }
+                     } else if (IS_JOINT && tr < total_q_tiles) {
+-                        const uint32_t tid0 = (h * j_tiles + (tr - q_v_tiles)) * DHT;
++                        const uint32_t tid0 = (h * q_j_tiles + (tr - q_v_tiles)) * DHT;
+                         for (uint32_t d = 0; d < DHT; ++d) {
+                             noc_async_write_page(tid0 + d, oj_acc, o_ptr);
+                             o_ptr += OUT_TB;
+diff --git a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+index a5fcdd220..b1c72db80 100644
+--- a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
++++ b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+@@ -107,6 +107,7 @@ class H3Config:
+         self.sp_attn = _ENV("H3_SP_ATTN", "ag" if _ENV("H3_CUSTOM_FA") == "1" else "ring")  # ring | exp_ring | ag
+         self.sp_links = int(_ENV("H3_SP_LINKS", "4" if self.sp == 2 else "2"))
+         self.sp_topology = _ENV("H3_SP_TOPOLOGY", "ring" if self.sp == 4 else "linear")
++        self.sp_shard_j_mode = _ENV("H3_SP_SHARD_J", "0")  # "0" | "1" | "auto" (auto: shard J when L > 2048)
+         self.cache_ro = _ENV("H3_CACHE_RO", "")
+         self.custom_fa = _ENV("H3_CUSTOM_FA") == "1"
+         self.fa_qt = int(_ENV("H3_FA_QT", "8"))
+@@ -301,6 +302,11 @@ class H3Transformer:
+         self.Nv, self.L = Nv, L
+         self.Nv_total_pad = _pad(Nv, self.sp * TILE) if self.sp > 1 else Nv
+         self.Nv_shard = self.Nv_total_pad // self.sp
++        sj_mode = self.cfg.sp_shard_j_mode
++        can_shard_j = self.sp > 1 and self.cfg.sp_attn == "ag" and self.cfg.custom_fa
++        self.shard_j = can_shard_j and (sj_mode == "1" or (sj_mode == "auto" and L > 2048))
++        self.L_total_pad = _pad(L, self.sp * TILE) if self.shard_j else L
++        self.L_shard = self.L_total_pad // self.sp if self.shard_j else L
+ 
+         cv, sv = rope_tables(layout["v_pos"])
+         cj, sj = rope_tables(layout["j_pos"])
+@@ -312,11 +318,27 @@ class H3Transformer:
+             sv_p[:Nv] = sv
+             cv, sv = cv_p, sv_p
+ 
++        if self.shard_j and self.L_total_pad > L:
++            cj_p = torch.ones(self.L_total_pad, HD)
++            sj_p = torch.zeros(self.L_total_pad, HD)
++            cj_p[:L] = cj
++            sj_p[:L] = sj
++            cj, sj = cj_p, sj_p
++
+         self.cos_v = self._from_torch_shard_v(cv.view(1, 1, self.Nv_total_pad, HD))
+         self.sin_v = self._from_torch_shard_v(sv.view(1, 1, self.Nv_total_pad, HD))
+-        self.cos_j = self._from_torch_rep(cj.view(1, 1, L, HD))
+-        self.sin_j = self._from_torch_rep(sj.view(1, 1, L, HD))
+-        self.j_onehot = self._from_torch_rep(layout["j_onehot"].view(1, 1, L, -1).float())
++        if self.shard_j:
++            self.cos_j = self._from_torch_shard_v(cj.view(1, 1, self.L_total_pad, HD))
++            self.sin_j = self._from_torch_shard_v(sj.view(1, 1, self.L_total_pad, HD))
++            oh_in = layout["j_onehot"].float()
++            oh_p = torch.zeros(self.L_total_pad, oh_in.shape[-1], dtype=torch.float32)
++            oh_p[:L] = oh_in
++            self.j_onehot = self._from_torch_shard_v(oh_p.view(1, 1, self.L_total_pad, -1))
++            self.log(f"[h3tt] SP={self.sp} J-sharding enabled: L={L} -> L_shard={self.L_shard} (L_total_pad={self.L_total_pad})")
++        else:
++            self.cos_j = self._from_torch_rep(cj.view(1, 1, L, HD))
++            self.sin_j = self._from_torch_rep(sj.view(1, 1, L, HD))
++            self.j_onehot = self._from_torch_rep(layout["j_onehot"].view(1, 1, L, -1).float())
+ 
+     # ---------------- helpers ----------------
+     def _t(self, label=None):
+@@ -478,8 +500,13 @@ class H3Transformer:
+             if self.local_sdpa_fn is not None:
+                 return self.local_sdpa_fn(qv, kv_full, vv_full, qj, kj, vj, logical_n=self.Nv)
+             if self.cfg.custom_fa and qv.dtype == ttnn.bfloat8_b:
++                if self.shard_j:
++                    kj_full = self.ccl.all_gather_persistent_buffer(kj, dim=2, mesh_axis=self.sp_axis)
++                    vj_full = self.ccl.all_gather_persistent_buffer(vj, dim=2, mesh_axis=self.sp_axis)
++                else:
++                    kj_full, vj_full = kj, vj
+                 return h3_fa_bf8(
+-                    self.dev, qv, kv_full, vv_full, qj, kj, vj,
++                    self.dev, qv, kv_full, vv_full, qj, kj_full, vj_full,
+                     q_chunk_tiles=self.cfg.fa_qt,
+                     k_chunk_tiles=self.cfg.fa_kt,
+                     mcast_mode=self.cfg.fa_mcast,
+@@ -487,6 +514,7 @@ class H3Transformer:
+                     exp_approx=self.cfg.fa_exp_approx,
+                     math_fidelity="LoFi" if self.cfg.sdpa_fid == ttnn.MathFidelity.LoFi else "HiFi2",
+                     logical_nk_v=self.Nv,
++                    logical_nk_j=self.L,
+                 )
+             nv_local = qv.shape[-2]
+             lj = qj.shape[-2]
+@@ -654,6 +682,22 @@ class H3Transformer:
+         for t in ts:
+             ttnn.deallocate(t)
+ 
++    def upload_j(self, j_tensor, dtype=ttnn.bfloat16):
++        """Upload a [L, C] J-group tensor (xj or j_onehot): sharded along dim=2 if self.shard_j else replicated."""
++        C = j_tensor.shape[-1]
++        if self.shard_j:
++            if self.L_total_pad > j_tensor.shape[0]:
++                jp = torch.zeros(self.L_total_pad, C, dtype=j_tensor.dtype)
++                jp[: j_tensor.shape[0]] = j_tensor
++                j_tensor = jp
++            return self._from_torch_shard_v(j_tensor.view(1, 1, self.L_total_pad, C), dtype=dtype)
++        return self._from_torch_rep(j_tensor.view(1, 1, j_tensor.shape[0], C), dtype=dtype)
++
++    def to_torch_j(self, j_dev):
++        if self.shard_j:
++            return self._to_torch_shard_v(j_dev)
++        return self._to_torch_rep0(j_dev)
++
+     def proj_in_v(self, lat_rows):
+         """lat_rows torch [Nv, 96] fp32 -> V hidden [1,1,Nv_shard,D] bf16 (fp32 math)."""
+         if self.sp > 1 and self.Nv_total_pad > lat_rows.shape[0]:
+@@ -672,7 +716,11 @@ class H3Transformer:
+         yv = ttnn.linear(hv, self.io["pout_w"], bias=self.io["pout_b"], dtype=ttnn.float32,
+                          compute_kernel_config=self.ck_hi)
+         ttnn.deallocate(hv)
+-        xa = ttnn.slice(xj, [0, 0, 0, 0], [1, 1, a_rows, HID])
++        if self.shard_j and a_rows > self.L_shard:
++            xj_full = self.ccl.all_gather_persistent_buffer(xj, dim=2, mesh_axis=self.sp_axis)
++            xa = ttnn.slice(xj_full, [0, 0, 0, 0], [1, 1, a_rows, HID])
++        else:
++            xa = ttnn.slice(xj, [0, 0, 0, 0], [1, 1, a_rows, HID])
+         aa, ba = self._from_torch_rep(mod_a[0].view(1, 1, 1, HID)), self._from_torch_rep(mod_a[1].view(1, 1, 1, HID))
+         ha = self._rms(xa, aa, ba)
+         ya = ttnn.linear(ha, self.io["apout_w"], bias=self.io["apout_b"], dtype=ttnn.float32,
+-- 
+2.54.0
+

@@ -10,6 +10,32 @@ Every number in a video comes from the code and the `results/` data in this repo
 - Hugging Face: [exit-the-moat](https://huggingface.co/exit-the-moat) (converted weights)
 - Patreon: [Exit the Moat](https://patreon.com/Exitthemoat) (support the channel)
 
+## Episode 7 in numbers: MiniMax H3 and Qwen 4 35B on 1, 2 and 4 Tenstorrent p150a
+
+Two walls from Episode 6, 29 November – 13 December 2026: **MiniMax H3** (video + stereo audio with multi-reference
+Ref2VA) on 1 and 2 cards ([`minimax-h3-p150x1-2/`](minimax-h3-p150x1-2)), and **Qwen4-35B-A3B** (1, 2 and 4 cards:
+TP4/DP, DFlash2, Pure `bf4` Turbo, `bf4_bf8`, 1-program 110-core megakernel proof, 2-card 1M context ladder, live
+OpenAI server, and 256k multi-compaction payback simulation: [`qwen4-35b-p150x1-4/`](qwen4-35b-p150x1-4)). Every number
+below is a live quiet-host counted run (zero extrapolation); RTX PRO 6000 Blackwell (96 GB, SGLang NVFP4) reference
+JSONs are included in `qwen4-35b-p150x1-4/results/`.
+
+| MiniMax H3 (768x1344, 124 frames = 5.2 s + stereo audio) | 1 x p150a | 2 x p150a (SP=2 + parallel VAE) |
+|---|---|---|
+| Ref2VA 3–4 refs, starting CPU prep / full steps | 174 min (~2.9 h) | — |
+| Ref2VA 4-ref turnaround, 4-step Turbo (6 real MV clips) | 7.5–8.0 min | **4.9 min** median (4.7–6.0 min) |
+| Ref2VA 4-ref turnaround, 50-step Regular (fast motion) | 33–35 min | **13.7–14.0 min** (11.5 s/step) |
+| Pure parallel VAE decode (`/dev/shm`) | 53 s | **15.8 s** |
+
+| Qwen4-35B-A3B | 1 x p150a | 4 x p150a (LIVE) | 1 x RTX PRO 6000 (96 GB NVFP4) |
+|---|---|---|---|
+| Plain decode `B=1` | **115.3** tok/s (`60/60`) | **159.2** (`161.8` pk, `12/12`) | 200.6 tok/s |
+| DFlash2 decode `B=1` (Pure `bf4` Turbo, `5.6 GB/c`) | **250.5** agg (`12/12`) | **493.5** agg / **705.4** pk (`59/60`) | 563.6 agg / 734.3 pk (`12/12`) |
+| 8k prefill (`1c` / `2c` / `4c`) | **14,873** (`5/5`) | **25,136** (2c) / **29,689** (4c) | 25,903 plain / 25,253 DF2 |
+| 1M context (`1,048,576` tok, 2 cards, `23.25 GiB/c` flat) | — | **113.3 s** (`9,254` tok/s, `8/8` NIAH) | — |
+| Live concurrent `B=4` (`4×1c` Pure `bf4`) | — | **892.7** tok/s (`+27.7%`, `12/12`) | 699.3 tok/s |
+| Live concurrent `B=8` / `B=16` (`bf4_bf8` Paged KV) | — | **974.8** / **1,577.5** tok/s (`12/12`) | 1,088.5 / 1,691.4 tok/s |
+| `Direct16c` DRAM saturation (`q4/megakernel`) | **501.2 GB/s** (`101%`) | **1.900 TB/s** aggregate | 1,792 GB/s spec |
+
 ## Episode 5 in numbers: Qwen 3.8 27B and Inkling-2-Mini on 1, 2 and 4 Tenstorrent p150a
 
 Two models on more cards, 24-28 November 2026, each spread over the cards as one model (tensor parallel for Qwen,

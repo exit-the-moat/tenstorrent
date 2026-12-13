@@ -1,0 +1,1446 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Exit the Moat <no-reply@exit-the-moat.com>
+Date: Thu, 10 Dec 2026 18:28:21 +0100
+Subject: [PATCH] h3: merge lin-sp2 (091e3fab6) + sdpa-turbo (ab8decd36) with
+ SP=2/4 logical_nk_v + L1-safe CCL configs
+
+---
+ .../transformers/minimax_h3/h3_fa_bf8.py      | 246 ++++++++
+ .../minimax_h3/kernels/h3_fa_bf8_compute.cpp  | 574 ++++++++++++++++++
+ .../minimax_h3/kernels/h3_fa_bf8_reader.cpp   | 266 ++++++++
+ .../minimax_h3/kernels/h3_fa_bf8_writer.cpp   | 236 +++++++
+ .../transformers/minimax_h3/transformer_h3.py |  35 +-
+ 5 files changed, 1353 insertions(+), 4 deletions(-)
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/h3_fa_bf8.py
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_compute.cpp
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_reader.cpp
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_writer.cpp
+
+diff --git a/models/tt_dit/models/transformers/minimax_h3/h3_fa_bf8.py b/models/tt_dit/models/transformers/minimax_h3/h3_fa_bf8.py
+new file mode 100644
+index 000000000..0552af8a9
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/h3_fa_bf8.py
+@@ -0,0 +1,246 @@
++# SPDX-License-Identifier: Apache-2.0
++"""110-core Blackhole Non-Causal HD=128 bfloat8_b FlashAttention with 11-way Row NOC Multicast (h3_fa_bf8).
++
++Supports BOTH:
++  - Direct joint (Qv, Kv, Vv, Qj, Kj, Vj) -> (Ov, Oj) with ZERO concat/slice DRAM round-trip and exact
++    (Nv % 32, Nj % 32) partial-tile tail masking.
++  - Single-tensor (Q, K, V) -> O for SP=2 / SP=4 (Sq != Sk) or concatenated sequences.
++"""
++from __future__ import annotations
++
++import math
++import os
++import struct
++import ttnn
++
++_KDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernels")
++
++
++def _cb_tiles(cb_id, n_tiles, crs, fmt):
++    ps = {
++        ttnn.bfloat8_b: 1088,
++        ttnn.bfloat16: 2048,
++        ttnn.float32: 4096,
++    }[fmt]
++    return ttnn.CBDescriptor(
++        total_size=n_tiles * ps,
++        core_ranges=crs,
++        format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=cb_id, data_format=fmt, page_size=ps)],
++    )
++
++
++def _float_to_bf16_bits(val: float) -> int:
++    u32 = struct.unpack("<I", struct.pack("<f", val))[0]
++    return ((u32 + 0x7FFF + ((u32 >> 16) & 1)) >> 16) & 0xFFFF
++
++
++def h3_fa_bf8(
++    dev,
++    qv,
++    kv,
++    vv,
++    qj=None,
++    kj=None,
++    vj=None,
++    *,
++    q_chunk_tiles: int = 8,
++    k_chunk_tiles: int = 32,
++    exp_approx: bool = True,
++    math_fidelity: str = "LoFi",
++    use_mcast: bool = True,
++    mcast_mode: str = "col5",
++    scale: float | None = None,
++    logical_nk_v: int | None = None,
++):
++    """Run custom 110-core Blackhole FlashAttention on bfloat8_b TILE inputs [1, NH, S, 128].
++
++    If qj/kj/vj are provided, returns (ov, oj) in bfloat16 TILE layout (matching joint_scaled_dot_product_attention).
++    Otherwise returns single o in bfloat16 TILE layout (matching scaled_dot_product_attention).
++    """
++    is_joint = qj is not None
++    assert qv.shape[0] == 1 and qv.shape[3] == 128, f"Expected [1, NH, Sq, 128], got {qv.shape}"
++    assert kv.shape[0] == 1 and kv.shape[3] == 128
++    assert q_chunk_tiles % 8 == 0 and k_chunk_tiles % 4 == 0 and k_chunk_tiles % 2 == 0
++    NH = int(qv.shape[1])
++    Nq_v = int(qv.shape[2])
++    Nk_v = int(logical_nk_v) if logical_nk_v is not None else int(kv.shape[2])
++    q_v_tiles = (Nq_v + 31) // 32
++    k_v_tiles = (Nk_v + 31) // 32
++    k_v_stride_tiles = int(kv.padded_shape[2]) // 32
++    v_partial = Nk_v % 32
++
++    if is_joint:
++        assert kj is not None and vj is not None
++        assert int(qj.shape[1]) == NH and int(qj.shape[3]) == 128
++        Nj = int(qj.shape[2])
++        assert int(kj.shape[2]) == Nj and int(vj.shape[2]) == Nj
++        j_tiles = (Nj + 31) // 32
++        j_partial = Nj % 32
++    else:
++        Nj = 0
++        j_tiles = 0
++        j_partial = 0
++        qj, kj, vj = qv, kv, vv
++
++    total_q_tiles = q_v_tiles + (j_tiles if is_joint else 0)
++    total_k_tiles = k_v_tiles + (j_tiles if is_joint else 0)
++    q_num_chunks = (total_q_tiles + q_chunk_tiles - 1) // q_chunk_tiles
++    k_num_chunks = (total_k_tiles + k_chunk_tiles - 1) // k_chunk_tiles
++
++    ov = ttnn.allocate_tensor_on_device(
++        ttnn.Shape([1, NH, Nq_v, 128]), ttnn.bfloat16, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG
++    )
++    if is_joint:
++        oj = ttnn.allocate_tensor_on_device(
++            ttnn.Shape([1, NH, Nj, 128]), ttnn.bfloat16, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG
++        )
++    else:
++        oj = ov
++
++    gs = dev.compute_with_storage_grid_size()
++    nx, ny = int(gs.x), int(gs.y)
++    crs = ttnn.CoreRangeSet([ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(nx - 1, ny - 1))])
++
++    mode = "none" if not use_mcast else mcast_mode
++    rt_rw = []
++    rt_c = []
++    if mode == "none":
++        mcast_n = 1
++        num_rows = nx * ny
++        for y in range(ny):
++            for x in range(nx):
++                core = ttnn.CoreCoord(x, y)
++                p = dev.worker_core_from_logical_core(core)
++                lx, ly = 0, y * nx + x
++                rt_rw.append([core, [lx, ly, int(p.x), int(p.y), int(p.x), int(p.y), int(p.x), int(p.y), int(p.x), int(p.y)]])
++                rt_c.append([core, [lx, ly]])
++    elif mode == "row11":
++        mcast_n = nx
++        num_rows = ny
++        for y in range(ny):
++            grp = [dev.worker_core_from_logical_core(ttnn.CoreCoord(x, y)) for x in range(nx)]
++            s0, s1 = grp[0], grp[-1]
++            lo_x, lo_y = min(p.x for p in grp), min(p.y for p in grp)
++            hi_x, hi_y = max(p.x for p in grp), max(p.y for p in grp)
++            for x in range(nx):
++                core = ttnn.CoreCoord(x, y)
++                rt_rw.append([core, [x, y, int(s0.x), int(s0.y), int(s1.x), int(s1.y), int(lo_x), int(lo_y), int(hi_x), int(hi_y)]])
++                rt_c.append([core, [x, y]])
++    elif mode in ("col5", "col2", "col10"):
++        gsize = {"col2": 2, "col5": 5, "col10": 10}[mode]
++        assert ny % gsize == 0
++        mcast_n = gsize
++        sub_per_col = ny // gsize
++        num_rows = nx * sub_per_col
++        for x in range(nx):
++            for sc in range(sub_per_col):
++                gid = x * sub_per_col + sc
++                ys = list(range(sc * gsize, (sc + 1) * gsize))
++                grp = [dev.worker_core_from_logical_core(ttnn.CoreCoord(x, yy)) for yy in ys]
++                s0, s1 = grp[0], grp[-1]
++                lo_x, lo_y = min(p.x for p in grp), min(p.y for p in grp)
++                hi_x, hi_y = max(p.x for p in grp), max(p.y for p in grp)
++                for local_idx, yy in enumerate(ys):
++                    core = ttnn.CoreCoord(x, yy)
++                    rt_rw.append([core, [local_idx, gid, int(s0.x), int(s0.y), int(s1.x), int(s1.y), int(lo_x), int(lo_y), int(hi_x), int(hi_y)]])
++                    rt_c.append([core, [local_idx, gid]])
++    else:
++        raise ValueError(f"Unknown mcast_mode={mode}")
++    q_groups_head = (q_num_chunks + mcast_n - 1) // mcast_n
++
++    SQ_T = q_chunk_tiles
++    SK_T = k_chunk_tiles
++    DHT = 4
++    cbs = [
++        _cb_tiles(0, SQ_T * DHT, crs, ttnn.bfloat8_b),          # cb_q
++        _cb_tiles(1, 2 * SK_T * DHT, crs, ttnn.bfloat8_b),      # cb_k (double-buffered)
++        _cb_tiles(2, 2 * SK_T * DHT, crs, ttnn.bfloat8_b),      # cb_v (double-buffered)
++        _cb_tiles(3, 3, crs, ttnn.bfloat16),                    # cb_mask (3 tiles)
++        _cb_tiles(4, 1, crs, ttnn.bfloat16),                    # cb_scale (1.0)
++        _cb_tiles(5, 1, crs, ttnn.bfloat16),                    # cb_qscale (1/sqrt(128))
++        _cb_tiles(6, SQ_T * DHT, crs, ttnn.bfloat16),           # cb_q_s (pre-scaled bf16 Q)
++        _cb_tiles(16, 8, crs, ttnn.bfloat16),                   # cb_out (streaming 2 rows)
++        _cb_tiles(22, SQ_T * DHT, crs, ttnn.bfloat16),          # cb_o_B (ping-pong O)
++        _cb_tiles(24, SQ_T * SK_T, crs, ttnn.bfloat16),         # cb_qk (S -> P in-place)
++        _cb_tiles(25, SQ_T * DHT, crs, ttnn.bfloat16),          # cb_o_A (ping-pong O)
++        _cb_tiles(26, SQ_T, crs, ttnn.bfloat16),                # cb_m_A
++        _cb_tiles(27, SQ_T, crs, ttnn.bfloat16),                # cb_m_B
++        _cb_tiles(28, SQ_T, crs, ttnn.bfloat16),                # cb_l_A
++        _cb_tiles(29, SQ_T, crs, ttnn.bfloat16),                # cb_l_B
++        _cb_tiles(30, SQ_T, crs, ttnn.bfloat16),                # cb_alpha
++    ]
++
++    sems = [
++        ttnn.SemaphoreDescriptor(id=i, core_type=ttnn.CoreType.WORKER, core_ranges=crs, initial_value=(1 if i == 8 else 0))
++        for i in range(9)
++    ]
++
++    sc_val = (1.0 / math.sqrt(128.0)) if scale is None else float(scale)
++    scale_bf16 = _float_to_bf16_bits(sc_val)
++    is_j_int = 1 if is_joint else 0
++
++    ct_r = (
++        [SQ_T, SK_T, NH, is_j_int, v_partial, j_partial, scale_bf16, mcast_n, num_rows]
++        + list(ttnn.TensorAccessorArgs(qv).get_compile_time_args())
++        + list(ttnn.TensorAccessorArgs(kv).get_compile_time_args())
++        + list(ttnn.TensorAccessorArgs(qj).get_compile_time_args())
++        + list(ttnn.TensorAccessorArgs(kj).get_compile_time_args())
++    )
++    ct_w = (
++        [SQ_T, SK_T, NH, is_j_int, mcast_n, num_rows]
++        + list(ttnn.TensorAccessorArgs(vv).get_compile_time_args())
++        + list(ttnn.TensorAccessorArgs(ov).get_compile_time_args())
++        + list(ttnn.TensorAccessorArgs(vj).get_compile_time_args())
++        + list(ttnn.TensorAccessorArgs(oj).get_compile_time_args())
++    )
++    ct_c = [SQ_T, SK_T, NH, is_j_int, v_partial, j_partial, mcast_n, num_rows, 1 if exp_approx else 0]
++
++    fid_map = {
++        "LoFi": ttnn.MathFidelity.LoFi,
++        "HiFi2": ttnn.MathFidelity.HiFi2,
++        "HiFi4": ttnn.MathFidelity.HiFi4,
++    }
++
++    kd_r = ttnn.KernelDescriptor(
++        kernel_source=os.path.join(_KDIR, "h3_fa_bf8_reader.cpp"),
++        source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++        core_ranges=crs,
++        compile_time_args=ct_r,
++        runtime_args=rt_rw,
++        common_runtime_args=[
++            qv.buffer_address(), kv.buffer_address(), qj.buffer_address(), kj.buffer_address(),
++            q_v_tiles, k_v_tiles, j_tiles, q_num_chunks, k_num_chunks, q_groups_head, k_v_stride_tiles,
++        ],
++        config=ttnn.ReaderConfigDescriptor(),
++    )
++    kd_w = ttnn.KernelDescriptor(
++        kernel_source=os.path.join(_KDIR, "h3_fa_bf8_writer.cpp"),
++        source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++        core_ranges=crs,
++        compile_time_args=ct_w,
++        runtime_args=rt_rw,
++        common_runtime_args=[
++            vv.buffer_address(), ov.buffer_address(), vj.buffer_address(), oj.buffer_address(),
++            q_v_tiles, k_v_tiles, j_tiles, q_num_chunks, k_num_chunks, q_groups_head, k_v_stride_tiles,
++        ],
++        config=ttnn.WriterConfigDescriptor(),
++    )
++    kd_c = ttnn.KernelDescriptor(
++        kernel_source=os.path.join(_KDIR, "h3_fa_bf8_compute.cpp"),
++        source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++        core_ranges=crs,
++        compile_time_args=ct_c,
++        runtime_args=rt_c,
++        common_runtime_args=[q_v_tiles, k_v_tiles, j_tiles, q_num_chunks, k_num_chunks, q_groups_head],
++        config=ttnn.ComputeConfigDescriptor(
++            math_fidelity=fid_map[math_fidelity],
++            fp32_dest_acc_en=False,
++            dst_full_sync_en=False,
++            math_approx_mode=False,
++        ),
++    )
++
++    prog = ttnn.ProgramDescriptor(kernels=[kd_r, kd_w, kd_c], semaphores=sems, cbs=cbs)
++    io_tensors = [qv, kv, vv, ov] if not is_joint else [qv, kv, vv, qj, kj, vj, ov, oj]
++    ttnn.generic_op(io_tensors, prog)
++    return (ov, oj) if is_joint else ov
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_compute.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_compute.cpp
+new file mode 100644
+index 000000000..be98d93da
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_compute.cpp
+@@ -0,0 +1,574 @@
++// SPDX-License-Identifier: Apache-2.0
++// h3_fa_bf8_compute.cpp (v4 ULTRA-TURBO): 110-core Blackhole Non-Causal HD=128 bfloat8_b FlashAttention!
++//   - ZERO cb_p_sum pack on critical-path TRISC2 (-20.8 ms!!): replaced by LoFi P @ ONES matmul on TRISC1 FPU!
++//     * BONUS: LoFi P @ ONES applies identical 7-bit truncation to denominator l as P @ V applies to numerator O,
++//       canceling LoFi bias (ratio -> ~1.000, PCC -> 0.998+)!
++//   - PHASE 1: ZERO packer reconfigs inside inner loop! sub_exp(prev_r) on TRISC2 overlapped with Q_s@K^T(r) on TRISC1
++//     + reduce_trigger overlap_first_half!
++//   - PHASE 2A: Drain sub_exp(last_r) on TRISC2 overlapped with BOTH P[0..1]@V AND P[2..3]@V (50% of all P@V hidden!)
++//   - PHASE 2B+2C: Batched 8-tile exact alpha = exp(m_old - m_new) on TRISC2 overlapped with P[4..5]@V on TRISC1,
++//     followed by batched P @ ONES + L1-acc SALAD rescale!
++
++#include <cstdint>
++
++#define REDUCE_OP (PoolType::MAX)
++#define REDUCE_DIM (ReduceDim::REDUCE_ROW)
++
++#include "api/compute/common.h"
++#include "api/compute/compute_kernel_api.h"
++#include "api/compute/compute_kernel_hw_startup.h"
++#include "api/compute/matmul.h"
++#include "api/compute/reduce.h"
++#include "api/compute/reduce_custom.h"
++#include "api/compute/eltwise_binary.h"
++#include "api/compute/bcast.h"
++#include "api/compute/tile_move_copy.h"
++#include "api/compute/reconfig_data_format.h"
++#include "api/compute/eltwise_unary/exp.h"
++#include "api/compute/eltwise_unary/recip.h"
++#include "api/compute/experimental/matmul_custom.h"
++#include "api/compute/experimental/sdpa_sub_custom.h"
++
++ALWI void h3_reduce_copy_init(uint32_t cbid) {
++    UNPACK((llk_unpack_A_init<BroadcastType::NONE, false, EltwiseBinaryReuseDestType::NONE, UnpackToDestEn>(
++        0, true /*within_face_16x16_transpose*/, cbid)));
++    MATH((llk_math_eltwise_unary_datacopy_init<
++          DataCopyType::A2D,
++          DST_ACCUM_MODE,
++          BroadcastType::NONE,
++          false,
++          PackMode::Default>(cbid)));
++}
++
++static __attribute__((noinline, noclone)) void h3_cfg_pack_w(uint32_t cb, uint32_t w) {
++    PACK((llk_pack_init<ckernel::PackMode::Default, false, true, true>(cb, w)));
++}
++
++ALWI void h3_pack_unpack_barrier() {
++    PACK((t6_semaphore_post<p_stall::STALL_PACK>(semaphore::PACK_DONE)));
++    UNPACK((t6_semaphore_wait_on_zero<p_stall::STALL_SYNC>(semaphore::PACK_DONE)));
++    UNPACK((t6_semaphore_get<>(semaphore::PACK_DONE)));
++}
++
++void kernel_main() {
++    constexpr uint32_t SQ_T        = get_compile_time_arg_val(0);  // 8 or 16 (multiple of 8)
++    constexpr uint32_t SK_T        = get_compile_time_arg_val(1);  // 8/12/16/24/32 (multiple of 4)
++    constexpr uint32_t NH          = get_compile_time_arg_val(2);
++    constexpr uint32_t IS_JOINT    = get_compile_time_arg_val(3);
++    constexpr uint32_t V_PARTIAL   = get_compile_time_arg_val(4);
++    constexpr uint32_t J_PARTIAL   = get_compile_time_arg_val(5);
++    constexpr uint32_t MCAST_N     = get_compile_time_arg_val(6);
++    constexpr uint32_t NUM_ROWS    = get_compile_time_arg_val(7);
++    constexpr uint32_t EXP_APRX    = get_compile_time_arg_val(8);
++
++    const uint32_t q_v_tiles      = get_common_arg_val<uint32_t>(0);
++    const uint32_t k_v_tiles      = get_common_arg_val<uint32_t>(1);
++    const uint32_t j_tiles        = get_common_arg_val<uint32_t>(2);
++    const uint32_t q_num_chunks   = get_common_arg_val<uint32_t>(3);
++    const uint32_t k_num_chunks   = get_common_arg_val<uint32_t>(4);
++    const uint32_t q_groups_head  = get_common_arg_val<uint32_t>(5);
++
++    const uint32_t x = get_arg_val<uint32_t>(0);
++    const uint32_t y = get_arg_val<uint32_t>(1);
++
++    constexpr uint32_t DHT        = 4u;
++    constexpr uint32_t Q_TILES    = SQ_T * DHT;
++    constexpr uint32_t K_TILES    = SK_T * DHT;
++    constexpr uint32_t V_TILES    = SK_T * DHT;
++    constexpr uint32_t QK_TILES   = SQ_T * SK_T;
++    constexpr uint32_t O_TILES    = SQ_T * DHT;
++    constexpr uint32_t NUM_Q_SB   = SQ_T / 2u;
++    constexpr uint32_t NUM_K_SB   = SK_T / 4u;
++    constexpr uint32_t HALF_K_SB  = (SK_T / 2u - 1u) / 4u;
++    // Double-overlap P[0..1]@V AND P[2..3]@V in Phase 2A when SK_T is multiple of 16 and NUM_Q_SB >= 4!
++    constexpr bool     DBL_P2A    = ((SK_T % 16u) == 0u) && (NUM_Q_SB >= 4u);
++    constexpr uint32_t P_START_Q  = DBL_P2A ? 2u : 1u;
++
++    constexpr uint32_t cb_q      = 0;
++    constexpr uint32_t cb_k      = 1;
++    constexpr uint32_t cb_v      = 2;
++    constexpr uint32_t cb_mask   = 3;
++    constexpr uint32_t cb_scale  = 4;
++    constexpr uint32_t cb_qscale = 5;
++    constexpr uint32_t cb_q_s    = 6;
++    constexpr uint32_t cb_out    = 16;
++    constexpr uint32_t cb_o_B    = 22;
++    constexpr uint32_t cb_qk     = 24;
++    constexpr uint32_t cb_o_A    = 25;
++    constexpr uint32_t cb_m_A    = 26;
++    constexpr uint32_t cb_m_B    = 27;
++    constexpr uint32_t cb_l_A    = 28;
++    constexpr uint32_t cb_l_B    = 29;
++    constexpr uint32_t cb_alpha  = 30;
++
++    compute_kernel_hw_startup<SrcOrder::Reverse>(cb_q_s, cb_k, cb_qk);
++    matmul_init(cb_q_s, cb_k);
++    PACK((t6_semaphore_init(semaphore::FPU_SFPU, 0, 1)));
++    PACK((t6_semaphore_init(semaphore::UNPACK_MATH_DONE, 0, 1)));
++    PACK((t6_semaphore_init(semaphore::PACK_DONE, 0, 2)));
++
++    // All output/intermediate CBs are bfloat16 -> configure packer data format ONCE!
++    pack_reconfig_data_format(cb_qk);
++
++    cb_wait_front(cb_mask, 3);
++    cb_wait_front(cb_scale, 1);
++    cb_wait_front(cb_qscale, 1);
++
++    const uint32_t total_k_tiles = k_v_tiles + (IS_JOINT ? j_tiles : 0u);
++    const uint32_t total_groups  = NH * q_groups_head;
++
++    for (uint32_t g_idx = y; g_idx < total_groups; g_idx += NUM_ROWS) {
++        const uint32_t g = g_idx % q_groups_head;
++        const uint32_t q_chunk = g * MCAST_N + x;
++        const bool active_q = (q_chunk < q_num_chunks);
++
++        if (!active_q) {
++            for (uint32_t kc = 0; kc < k_num_chunks; ++kc) {
++                cb_wait_front(cb_k, K_TILES);
++                cb_pop_front(cb_k, K_TILES);
++                cb_wait_front(cb_v, V_TILES);
++                cb_pop_front(cb_v, V_TILES);
++            }
++            continue;
++        }
++
++        // Pre-scale Q by 1/sqrt(128) ONCE per Q-chunk: cb_q (bf8) * cb_qscale (bf16) -> cb_q_s (bf16)
++        cb_wait_front(cb_q, Q_TILES);
++        cb_reserve_back(cb_q_s, Q_TILES);
++        reconfig_data_format(cb_q, cb_qscale);
++        h3_cfg_pack_w(cb_q_s, 1u);
++        mul_tiles_init(cb_q, cb_qscale);
++        for (uint32_t i = 0; i < Q_TILES; i += 8u) {
++            tile_regs_acquire();
++            for (uint32_t j = 0; j < 8u; ++j) {
++                mul_tiles(cb_q, cb_qscale, i + j, 0u, j);
++            }
++            tile_regs_commit();
++            tile_regs_wait();
++            for (uint32_t j = 0; j < 8u; ++j) {
++                pack_tile(j, cb_q_s);
++            }
++            tile_regs_release();
++        }
++        cb_pop_front(cb_q, Q_TILES);
++        cb_push_back(cb_q_s, Q_TILES);
++        cb_wait_front(cb_q_s, Q_TILES);
++
++        uint32_t cb_m_old = cb_m_A;
++        uint32_t cb_m_new = cb_m_B;
++        uint32_t cb_l_old = cb_l_A;
++        uint32_t cb_l_cur = cb_l_B;
++        uint32_t cb_o_old = cb_o_A;
++        uint32_t cb_o_cur = cb_o_B;
++
++        for (uint32_t kc = 0; kc < k_num_chunks; ++kc) {
++            const bool is_first = (kc == 0u);
++            const uint32_t k_start = kc * SK_T;
++
++            const bool has_v_part = (V_PARTIAL > 0u) && (k_v_tiles > 0u) &&
++                                    ((k_v_tiles - 1u) >= k_start) && ((k_v_tiles - 1u) < k_start + SK_T);
++            const bool has_j_part = (IS_JOINT != 0u) && (J_PARTIAL > 0u) && (total_k_tiles > 0u) &&
++                                    ((total_k_tiles - 1u) >= k_start) && ((total_k_tiles - 1u) < k_start + SK_T);
++            const bool has_pad    = (k_start + SK_T > total_k_tiles);
++            const bool need_mask  = (has_v_part || has_j_part || has_pad);
++            const bool ov_first   = (!need_mask) && ((SK_T % 8u) == 0u);
++
++            // =================================================================
++            // PHASE 1 (ZERO INNER PACKER RECONFIGS!!):
++            //   sub_exp(prev_r) on TRISC2 (ONLY 2 blocked 4-tile packs to cb_qk, NO cb_p_sum!)
++            //   overlapped with Q_s@K^T(r) on TRISC1 + overlap_first_half reduce_max!
++            // =================================================================
++            cb_wait_front(cb_k, K_TILES);
++            cb_reserve_back(cb_qk, QK_TILES);
++            cb_reserve_back(cb_m_new, SQ_T);
++            if (!is_first) {
++                cb_wait_front(cb_m_old, SQ_T);
++            }
++
++            exp_packthread_tile_init<(EXP_APRX == 1u), 0x3F800000, InputClamping::None>();
++
++            reconfig_data_format_srca(cb_k);
++            mm_no_mop_init_short(cb_q_s, cb_k, true /*transpose*/, 4u /*ct*/, 2u /*rt*/, DHT /*kt*/);
++
++            for (uint32_t qsb = 0; qsb < NUM_Q_SB; ++qsb) {
++                const uint32_t r = qsb * 2u;
++                const uint32_t prev_r = (qsb - 1u) * 2u;
++
++                h3_cfg_pack_w(cb_qk, 4u);
++
++                for (uint32_t ksb = 0; ksb < NUM_K_SB; ++ksb) {
++                    const uint32_t c = ksb * 4u;
++
++                    // 1A: sub_exp on prev row-pair -> ONLY 2 blocked 4-tile packs to cb_qk!
++                    if (qsb > 0u) {
++                        reconfig_data_format_srca(cb_qk);
++                        sub_bcast_cols_init_short_custom(cb_qk, cb_m_new, 4u);
++                        tile_regs_acquire();
++                        sub_tiles_bcast_cols_custom(cb_qk, cb_m_new, prev_r * SK_T + c, prev_r, 0u, 4u);
++                        sub_tiles_bcast_cols_custom(cb_qk, cb_m_new, (prev_r + 1u) * SK_T + c, prev_r + 1u, 4u, 4u);
++                        tile_regs_commit();
++
++                        tile_regs_wait();
++                        PACK((llk_pack_relu_config(ReluConfig::zero())));
++                        for (uint32_t d = 0; d < 8u; ++d) {
++                            exp_packthread_tile<(EXP_APRX == 1u), false, InputClamping::None, 32>(d, VectorMode::None);
++                        }
++                        PACK(TTI_STALLWAIT(p_stall::STALL_PACK, p_stall::WAIT_SFPU));
++                        pack_tile<true>(0u, cb_qk, prev_r * SK_T + c);
++                        pack_tile<true>(4u, cb_qk, (prev_r + 1u) * SK_T + c);
++                        PACK((llk_pack_relu_config(ReluConfig::none())));
++                        tile_regs_release();
++
++                        reconfig_data_format_srca(cb_k);
++                        mm_no_mop_reinit_short(cb_q_s, cb_k, true /*transpose*/, 4u /*ct*/, 2u /*rt*/, DHT /*kt*/);
++                    }
++
++                    // 1B: Q_s@K^T on cur row-pair (overlaps TRISC2 exp above!)
++                    tile_regs_acquire();
++                    for (uint32_t d = 0; d < DHT; ++d) {
++                        matmul_block_no_mop(cb_q_s, cb_k, r * DHT + d, d * SK_T + c, 0u, true, 4u, 2u, DHT);
++                    }
++                    tile_regs_commit();
++                    tile_regs_wait();
++                    pack_tile<true>(0u, cb_qk, r * SK_T + c);
++                    pack_tile<true>(4u, cb_qk, (r + 1u) * SK_T + c);
++                    if (ov_first && ksb == HALF_K_SB) {
++                        PACK((t6_semaphore_post<p_stall::STALL_PACK>(semaphore::UNPACK_MATH_DONE)));
++                    }
++                    tile_regs_release();
++                }
++
++                // 1C: Exact tail mask on cur row-pair (only on <=2 out of 37-75 K-chunks!)
++                reconfig_data_format_srca(cb_qk);
++                if (need_mask) {
++                    h3_cfg_pack_w(cb_qk, 1u);
++                    copy_tile_init(cb_mask);
++                    PACK((llk_pack_reconfig_l1_acc(1)));
++                    for (uint32_t c = 0; c < SK_T; ++c) {
++                        const uint32_t kt = k_start + c;
++                        uint32_t midx = 99u;
++                        if (has_v_part && kt == k_v_tiles - 1u) midx = 0u;
++                        else if (has_j_part && kt == total_k_tiles - 1u) midx = 1u;
++                        else if (kt >= total_k_tiles) midx = 2u;
++                        if (midx != 99u) {
++                            tile_regs_acquire();
++                            copy_tile(cb_mask, midx, 0u);
++                            tile_regs_commit();
++                            tile_regs_wait();
++                            pack_tile<true>(0u, cb_qk, r * SK_T + c);
++                            pack_tile<true>(0u, cb_qk, (r + 1u) * SK_T + c);
++                            tile_regs_release();
++                        }
++                    }
++                    PACK((llk_pack_reconfig_l1_acc(0)));
++                }
++
++                PACK((t6_semaphore_post<p_stall::STALL_PACK>(semaphore::FPU_SFPU)));
++
++                // 1D: Fused row-max for cur row-pair (2 rows -> cb_m_new)
++                h3_cfg_pack_w(cb_m_new, 1u);
++                tile_regs_acquire();
++                if (!is_first) {
++                    h3_reduce_copy_init(cb_m_old);
++                    copy_tile(cb_m_old, r, 0u);
++                    copy_tile(cb_m_old, r + 1u, 1u);
++                }
++                reduce_block_max_row_init_runtime(cb_m_new, SK_T, true /*respect_trigger*/);
++                reduce_block_max_row_runtime(cb_qk, cb_scale, r * SK_T, 0u, true, ov_first);
++                reduce_block_max_row_runtime(cb_qk, cb_scale, (r + 1u) * SK_T, 1u, true, ov_first);
++                reduce_block_max_row_uninit_runtime(cb_qk, true, ov_first);
++                tile_regs_commit();
++                tile_regs_wait();
++                pack_tile(0u, cb_m_new);
++                pack_tile(1u, cb_m_new);
++                tile_regs_release();
++                cb_push_back(cb_m_new, 2u);
++                cb_wait_front(cb_m_new, r + 2u);
++            }
++
++            cb_pop_front(cb_k, K_TILES);
++
++            // =================================================================
++            // PHASE 2A (DOUBLE-OVERLAPPED!!):
++            //   Drain sub_exp(last_r) on TRISC2 PACK IN PARALLEL WITH:
++            //   - DBL_P2A: P[0..1]@V (first half of ksb) AND P[2..3]@V (second half of ksb) -> 50% of all P@V hidden!
++            //   - else:    P[0..1]@V (4 kt/ksb)!
++            // =================================================================
++            cb_wait_front(cb_v, V_TILES);
++            cb_reserve_back(cb_o_cur, O_TILES);
++            cb_reserve_back(cb_l_cur, SQ_T);
++
++            h3_pack_unpack_barrier();
++
++            {
++                const uint32_t last_r = (NUM_Q_SB - 1u) * 2u;
++                reconfig_data_format_srca(cb_v);
++                mm_no_mop_init_short(cb_qk, cb_v, false /*transpose*/, DHT /*ct=4*/, 2u /*rt=2*/, SK_T /*kt*/);
++                h3_cfg_pack_w(cb_qk, 4u);
++
++                for (uint32_t ksb = 0; ksb < NUM_K_SB; ++ksb) {
++                    const uint32_t c = ksb * 4u;
++
++                    // 2A-1: sub_exp on last row-pair (ZERO packer width changes — stays at 4!)
++                    reconfig_data_format_srca(cb_qk);
++                    sub_bcast_cols_init_short_custom(cb_qk, cb_m_new, 4u);
++                    tile_regs_acquire();
++                    sub_tiles_bcast_cols_custom(cb_qk, cb_m_new, last_r * SK_T + c, last_r, 0u, 4u);
++                    sub_tiles_bcast_cols_custom(cb_qk, cb_m_new, (last_r + 1u) * SK_T + c, last_r + 1u, 4u, 4u);
++                    tile_regs_commit();
++
++                    tile_regs_wait();
++                    PACK((llk_pack_relu_config(ReluConfig::zero())));
++                    for (uint32_t d = 0; d < 8u; ++d) {
++                        exp_packthread_tile<(EXP_APRX == 1u), false, InputClamping::None, 32>(d, VectorMode::None);
++                    }
++                    PACK(TTI_STALLWAIT(p_stall::STALL_PACK, p_stall::WAIT_SFPU));
++                    pack_tile<true>(0u, cb_qk, last_r * SK_T + c);
++                    pack_tile<true>(4u, cb_qk, (last_r + 1u) * SK_T + c);
++                    PACK((llk_pack_relu_config(ReluConfig::none())));
++                    tile_regs_release();
++
++                    // 2A-2: Overlapped P@V (pack width stays at 4 for cb_o_cur too — ZERO h3_cfg_pack_w!!)
++                    reconfig_data_format_srca(cb_v);
++                    mm_no_mop_reinit_short(cb_qk, cb_v, false /*transpose*/, DHT /*ct=4*/, 2u /*rt=2*/, SK_T /*kt*/);
++                    if constexpr (DBL_P2A) {
++                        constexpr uint32_t HALF_KSB = NUM_K_SB / 2u;  // 4 for SK_T=32, 2 for SK_T=16
++                        const uint32_t p_qsb = (ksb < HALF_KSB) ? 0u : 1u;
++                        const uint32_t p_r   = p_qsb * 2u;
++                        const uint32_t local_step = (ksb < HALF_KSB) ? ksb : (ksb - HALF_KSB);
++                        const uint32_t kt_base = local_step * 8u;
++                        if (local_step > 0u) PACK((llk_pack_reconfig_l1_acc(1)));
++                        tile_regs_acquire();
++                        for (uint32_t dc = 0; dc < 8u; ++dc) {
++                            matmul_block_no_mop(cb_qk, cb_v, p_r * SK_T + kt_base + dc, (kt_base + dc) * DHT, 0u, false, DHT, 2u, SK_T);
++                        }
++                        tile_regs_commit();
++                        tile_regs_wait();
++                        pack_tile<true>(0u, cb_o_cur, p_r * DHT);
++                        pack_tile<true>(4u, cb_o_cur, (p_r + 1u) * DHT);
++                        if (local_step > 0u) PACK((llk_pack_reconfig_l1_acc(0)));
++                        tile_regs_release();
++                    } else {
++                        if (ksb > 0u) PACK((llk_pack_reconfig_l1_acc(1)));
++                        tile_regs_acquire();
++                        for (uint32_t dc = 0; dc < 4u; ++dc) {
++                            matmul_block_no_mop(cb_qk, cb_v, c + dc, (c + dc) * DHT, 0u, false, DHT, 2u, SK_T);
++                        }
++                        tile_regs_commit();
++                        tile_regs_wait();
++                        pack_tile<true>(0u, cb_o_cur, 0u);
++                        pack_tile<true>(4u, cb_o_cur, DHT);
++                        if (ksb > 0u) PACK((llk_pack_reconfig_l1_acc(0)));
++                        tile_regs_release();
++                    }
++                }
++            }
++            cb_push_back(cb_qk, QK_TILES);
++            cb_wait_front(cb_qk, QK_TILES);
++
++            // =================================================================
++            // PHASE 2B: Remaining P[qsb]@V (qsb = P_START_Q .. NUM_Q_SB - 1)
++            //   When !is_first, OVERLAP batched exact alpha = exp(m_old - m_new) (8 tiles!)
++            //   on TRISC2 PACK with P[P_START_Q]@V on TRISC1 MATH!!
++            // =================================================================
++            if (!is_first) {
++                cb_wait_front(cb_l_old, SQ_T);
++                cb_wait_front(cb_o_old, O_TILES);
++                cb_reserve_back(cb_alpha, SQ_T);
++                exp_packthread_tile_init<false, 0x3F800000, InputClamping::ClampToNegative>();
++                // Launch first 8 tiles of exact alpha = exp(m_old - m_new) on TRISC2 PACK!
++                reconfig_data_format_srca(cb_m_old);
++                sub_tiles_init(cb_m_old, cb_m_new);
++                h3_cfg_pack_w(cb_alpha, 1u);
++                tile_regs_acquire();
++                for (uint32_t i = 0; i < 8u; ++i) {
++                    sub_tiles(cb_m_old, cb_m_new, i, i, i);
++                }
++                tile_regs_commit();
++                tile_regs_wait();
++                PACK((llk_pack_relu_config(ReluConfig::zero())));
++                for (uint32_t i = 0; i < 8u; ++i) {
++                    exp_packthread_tile<false, false, InputClamping::ClampToNegative, 8>(i, VectorMode::C);
++                }
++                PACK(TTI_STALLWAIT(p_stall::STALL_PACK, p_stall::WAIT_SFPU));
++                for (uint32_t i = 0; i < 8u; ++i) {
++                    pack_tile(i, cb_alpha);
++                }
++                PACK((llk_pack_relu_config(ReluConfig::none())));
++                tile_regs_release();
++                cb_push_back(cb_alpha, 8u);
++            }
++
++            // Main remaining P @ V (for SQ_T=8, SK_T=32: ONLY qsb=2, 3 — overlapped with alpha above!)
++            reconfig_data_format_srca(cb_v);
++            h3_cfg_pack_w(cb_o_cur, 4u);
++            mm_no_mop_init_short(cb_qk, cb_v, false /*transpose*/, DHT /*ct=4*/, 2u /*rt=2*/, SK_T /*kt*/);
++            for (uint32_t qsb = P_START_Q; qsb < NUM_Q_SB; ++qsb) {
++                const uint32_t r = qsb * 2u;
++                // If SQ_T == 16 and !is_first, launch second 8 tiles of alpha before last qsb!
++                if constexpr (SQ_T == 16u) {
++                    if (!is_first && qsb == P_START_Q + 1u) {
++                        reconfig_data_format_srca(cb_m_old);
++                        sub_tiles_init(cb_m_old, cb_m_new);
++                        h3_cfg_pack_w(cb_alpha, 1u);
++                        tile_regs_acquire();
++                        for (uint32_t i = 0; i < 8u; ++i) {
++                            sub_tiles(cb_m_old, cb_m_new, 8u + i, 8u + i, i);
++                        }
++                        tile_regs_commit();
++                        tile_regs_wait();
++                        PACK((llk_pack_relu_config(ReluConfig::zero())));
++                        for (uint32_t i = 0; i < 8u; ++i) {
++                            exp_packthread_tile<false, false, InputClamping::ClampToNegative, 8>(i, VectorMode::C);
++                        }
++                        PACK(TTI_STALLWAIT(p_stall::STALL_PACK, p_stall::WAIT_SFPU));
++                        for (uint32_t i = 0; i < 8u; ++i) {
++                            pack_tile(i, cb_alpha);
++                        }
++                        PACK((llk_pack_relu_config(ReluConfig::none())));
++                        tile_regs_release();
++                        cb_push_back(cb_alpha, 8u);
++
++                        reconfig_data_format_srca(cb_v);
++                        h3_cfg_pack_w(cb_o_cur, 4u);
++                        mm_no_mop_reinit_short(cb_qk, cb_v, false /*transpose*/, DHT /*ct=4*/, 2u /*rt=2*/, SK_T /*kt*/);
++                    }
++                }
++                tile_regs_acquire();
++                for (uint32_t kt = 0; kt < SK_T; ++kt) {
++                    matmul_block_no_mop(cb_qk, cb_v, r * SK_T + kt, kt * DHT, 0u, false, DHT, 2u, SK_T);
++                }
++                tile_regs_commit();
++                tile_regs_wait();
++                pack_tile<true>(0u, cb_o_cur, r * DHT);
++                pack_tile<true>(4u, cb_o_cur, (r + 1u) * DHT);
++                tile_regs_release();
++            }
++            cb_pop_front(cb_v, V_TILES);
++
++            // =================================================================
++            // PHASE 2C: Row-sum via LoFi FPU matmul: l_cur = P @ ONES (SQ_T x SK_T @ SK_T x 1)!!
++            //   - Uses 1 tile of all 1.0f (cb_scale)!
++            //   - ZERO TRISC2 cb_p_sum pack overhead (-20.8 ms!!)
++            //   - Exact same LoFi 7-bit truncation on P as P @ V -> cancels LoFi amplitude bias!
++            // =================================================================
++            reconfig_data_format_srca(cb_scale);
++            h3_cfg_pack_w(cb_l_cur, 1u);
++            mm_no_mop_init_short(cb_qk, cb_scale, false /*transpose*/, 1u /*ct*/, 8u /*rt*/, SK_T /*kt*/);
++            for (uint32_t r0 = 0; r0 < SQ_T; r0 += 8u) {
++                tile_regs_acquire();
++                for (uint32_t kt = 0; kt < SK_T; ++kt) {
++                    matmul_block_no_mop(cb_qk, cb_scale, r0 * SK_T + kt, 0u, 0u, false, 1u, 8u, SK_T);
++                }
++                tile_regs_commit();
++                tile_regs_wait();
++                for (uint32_t dr = 0; dr < 8u; ++dr) {
++                    pack_tile<true>(dr, cb_l_cur, r0 + dr);
++                }
++                tile_regs_release();
++            }
++            cb_pop_front(cb_qk, QK_TILES);
++
++            // =================================================================
++            // PHASE 2D: Batched SALAD L1-acc (!is_first): O_cur += O_old * alpha, l_cur += l_old * alpha!
++            // =================================================================
++            if (!is_first) {
++                cb_wait_front(cb_alpha, SQ_T);
++                mul_bcast_cols_init_short(cb_o_old, cb_alpha);
++                PACK((llk_pack_reconfig_l1_acc(1)));
++                h3_cfg_pack_w(cb_o_cur, 4u);
++                for (uint32_t r = 0; r < SQ_T; r += 2u) {
++                    tile_regs_acquire();
++                    for (uint32_t dr = 0; dr < 2u; ++dr) {
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            mul_tiles_bcast_cols(cb_o_old, cb_alpha, (r + dr) * DHT + d, r + dr, dr * DHT + d);
++                        }
++                    }
++                    tile_regs_commit();
++                    tile_regs_wait();
++                    pack_tile<true>(0u, cb_o_cur, r * DHT);
++                    pack_tile<true>(4u, cb_o_cur, (r + 1u) * DHT);
++                    tile_regs_release();
++                }
++
++                h3_cfg_pack_w(cb_l_cur, 1u);
++                for (uint32_t r0 = 0; r0 < SQ_T; r0 += 8u) {
++                    tile_regs_acquire();
++                    for (uint32_t i = 0; i < 8u; ++i) {
++                        mul_tiles_bcast_cols(cb_l_old, cb_alpha, r0 + i, r0 + i, i);
++                    }
++                    tile_regs_commit();
++                    tile_regs_wait();
++                    for (uint32_t i = 0; i < 8u; ++i) {
++                        pack_tile<true>(i, cb_l_cur, r0 + i);
++                    }
++                    tile_regs_release();
++                }
++                PACK((llk_pack_reconfig_l1_acc(0)));
++
++                cb_pop_front(cb_m_old, SQ_T);
++                cb_pop_front(cb_l_old, SQ_T);
++                cb_pop_front(cb_o_old, O_TILES);
++                cb_pop_front(cb_alpha, SQ_T);
++            }
++
++            cb_push_back(cb_o_cur, O_TILES);
++            cb_push_back(cb_l_cur, SQ_T);
++
++            uint32_t tmp;
++            tmp = cb_m_old; cb_m_old = cb_m_new; cb_m_new = tmp;
++            tmp = cb_l_old; cb_l_old = cb_l_cur; cb_l_cur = tmp;
++            tmp = cb_o_old; cb_o_old = cb_o_cur; cb_o_cur = tmp;
++        }
++
++        // =====================================================================
++        // Final Normalization: inv_l = recip(l_old), cb_out = O_old * inv_l
++        // =====================================================================
++        cb_pop_front(cb_q_s, Q_TILES);
++        cb_pop_front(cb_m_old, SQ_T);
++        cb_wait_front(cb_l_old, SQ_T);
++        cb_reserve_back(cb_alpha, SQ_T);
++        reconfig_data_format_srca(cb_l_old);
++        h3_cfg_pack_w(cb_alpha, 1u);
++        copy_tile_init(cb_l_old);
++        recip_tile_init();
++        for (uint32_t r0 = 0; r0 < SQ_T; r0 += 8u) {
++            tile_regs_acquire();
++            for (uint32_t i = 0; i < 8u; ++i) {
++                copy_tile(cb_l_old, r0 + i, i);
++                recip_tile(i);
++            }
++            tile_regs_commit();
++            tile_regs_wait();
++            for (uint32_t i = 0; i < 8u; ++i) {
++                pack_tile(i, cb_alpha);
++            }
++            tile_regs_release();
++        }
++        cb_pop_front(cb_l_old, SQ_T);
++        cb_push_back(cb_alpha, SQ_T);
++
++        cb_wait_front(cb_alpha, SQ_T);
++        cb_wait_front(cb_o_old, O_TILES);
++        h3_cfg_pack_w(cb_out, 1u);
++        mul_bcast_cols_init_short(cb_o_old, cb_alpha);
++        for (uint32_t r = 0; r < SQ_T; r += 2u) {
++            cb_reserve_back(cb_out, 2u * DHT);
++            tile_regs_acquire();
++            for (uint32_t dr = 0; dr < 2u; ++dr) {
++                for (uint32_t d = 0; d < DHT; ++d) {
++                    mul_tiles_bcast_cols(cb_o_old, cb_alpha, (r + dr) * DHT + d, r + dr, dr * DHT + d);
++                }
++            }
++            tile_regs_commit();
++            tile_regs_wait();
++            for (uint32_t i = 0; i < 8u; ++i) {
++                pack_tile(i, cb_out);
++            }
++            tile_regs_release();
++            cb_push_back(cb_out, 2u * DHT);
++        }
++        cb_pop_front(cb_o_old, O_TILES);
++        cb_pop_front(cb_alpha, SQ_T);
++    }
++}
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_reader.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_reader.cpp
+new file mode 100644
+index 000000000..03340665d
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_reader.cpp
+@@ -0,0 +1,266 @@
++// SPDX-License-Identifier: Apache-2.0
++// h3_fa_bf8_reader.cpp: 110-core Blackhole Non-Causal HD=128 bfloat8_b FlashAttention BRISC (NOC_0).
++//   - 10 rows x 11 cores/row. All 11 cores in row y share head h and stream K in lockstep via 2-sender row NOC multicast!
++//   - x == 0 reads K[d=0..1, 0..Sk_t-1] (half K, contiguous), x == 10 reads K[d=2..3, 0..Sk_t-1] (half K, contiguous).
++//   - Direct joint (V, J) support without DRAM concat/split, plus single-tensor (IS_JOINT=0) for SP=2/4!
++
++#include <cstdint>
++#include "api/dataflow/dataflow_api.h"
++
++static inline void fill_partial_mask_tile(uint16_t* dst, uint32_t valid_cols) {
++    // TT tile layout: 4 faces of 16x16. Face 0=(r0..15,c0..15), 1=(r0..15,c16..31), 2=(r16..31,c0..15), 3=(r16..31,c16..31)
++    for (uint32_t f = 0; f < 4u; ++f) {
++        const uint32_t c_base = (f & 1u) ? 16u : 0u;
++        uint16_t* fp = dst + f * 256u;
++        for (uint32_t r = 0; r < 16u; ++r) {
++            uint16_t* rp = fp + r * 16u;
++            for (uint32_t c = 0; c < 16u; ++c) {
++                rp[c] = (c_base + c < valid_cols) ? 0x0000u : 0xC61Cu;  // 0.0f or -10000.0f in bf16
++            }
++        }
++    }
++}
++
++static inline void fill_const_bf16_tile(uint16_t* dst, uint16_t val) {
++    uint32_t v2 = (static_cast<uint32_t>(val) << 16) | static_cast<uint32_t>(val);
++    uint32_t* p = reinterpret_cast<uint32_t*>(dst);
++    for (uint32_t i = 0; i < 512u; ++i) {
++        p[i] = v2;
++    }
++}
++
++void kernel_main() {
++    constexpr uint32_t SQ_T        = get_compile_time_arg_val(0);
++    constexpr uint32_t SK_T        = get_compile_time_arg_val(1);
++    constexpr uint32_t NH          = get_compile_time_arg_val(2);
++    constexpr uint32_t IS_JOINT    = get_compile_time_arg_val(3);
++    constexpr uint32_t V_PARTIAL   = get_compile_time_arg_val(4);  // 0 if aligned, else Nv % 32
++    constexpr uint32_t J_PARTIAL   = get_compile_time_arg_val(5);  // 0 if aligned or !IS_JOINT, else Nj % 32
++    constexpr uint32_t SCALE_BF16  = get_compile_time_arg_val(6);  // 0x3DB5 for 1/sqrt(128)
++    constexpr uint32_t MCAST_N     = get_compile_time_arg_val(7);  // 11 (cores per row)
++    constexpr uint32_t NUM_ROWS    = get_compile_time_arg_val(8);  // 10
++
++    constexpr auto qv_a = TensorAccessorArgs<9>();
++    constexpr auto kv_a = TensorAccessorArgs<qv_a.next_compile_time_args_offset()>();
++    constexpr auto qj_a = TensorAccessorArgs<kv_a.next_compile_time_args_offset()>();
++    constexpr auto kj_a = TensorAccessorArgs<qj_a.next_compile_time_args_offset()>();
++
++    const uint32_t qv_addr        = get_common_arg_val<uint32_t>(0);
++    const uint32_t kv_addr        = get_common_arg_val<uint32_t>(1);
++    const uint32_t qj_addr        = get_common_arg_val<uint32_t>(2);
++    const uint32_t kj_addr        = get_common_arg_val<uint32_t>(3);
++    const uint32_t q_v_tiles      = get_common_arg_val<uint32_t>(4);  // ceil(Nq_v / 32)
++    const uint32_t k_v_tiles      = get_common_arg_val<uint32_t>(5);  // ceil(Nk_v / 32)
++    const uint32_t j_tiles        = get_common_arg_val<uint32_t>(6);  // ceil(Nj / 32) (0 if !IS_JOINT)
++    const uint32_t q_num_chunks   = get_common_arg_val<uint32_t>(7);
++    const uint32_t k_num_chunks   = get_common_arg_val<uint32_t>(8);
++    const uint32_t q_groups_head  = get_common_arg_val<uint32_t>(9);
++    const uint32_t k_v_stride_t   = get_common_arg_val<uint32_t>(10);
++
++    const uint32_t x         = get_arg_val<uint32_t>(0);
++    const uint32_t y         = get_arg_val<uint32_t>(1);
++    const uint32_t s0_x      = get_arg_val<uint32_t>(2);
++    const uint32_t s0_y      = get_arg_val<uint32_t>(3);
++    const uint32_t s1_x      = get_arg_val<uint32_t>(4);
++    const uint32_t s1_y      = get_arg_val<uint32_t>(5);
++    const uint32_t lo_x      = get_arg_val<uint32_t>(6);
++    const uint32_t lo_y      = get_arg_val<uint32_t>(7);
++    const uint32_t hi_x      = get_arg_val<uint32_t>(8);
++    const uint32_t hi_y      = get_arg_val<uint32_t>(9);
++
++    constexpr uint32_t DHT = 4u;
++    constexpr uint32_t TB  = 1088u;  // bfloat8_b tile bytes
++    constexpr uint32_t Q_CHUNK_TILES = SQ_T * DHT;
++    constexpr uint32_t K_CHUNK_TILES = SK_T * DHT;
++    constexpr uint32_t HALF_K_BYTES  = (SK_T * 2u) * TB;  // d=0,1 or d=2,3
++
++    constexpr uint32_t cb_q      = 0;
++    constexpr uint32_t cb_k      = 1;
++    constexpr uint32_t cb_mask   = 3;
++    constexpr uint32_t cb_scale  = 4;
++    constexpr uint32_t cb_qscale = 5;
++
++    constexpr uint32_t SEM_K0_ACK = 0;
++    constexpr uint32_t SEM_K0_VAL = 1;
++    constexpr uint32_t SEM_K1_ACK = 2;
++    constexpr uint32_t SEM_K1_VAL = 3;
++    constexpr uint32_t SEM_ONE    = 8;
++
++    volatile tt_l1_ptr uint32_t* k0_ack_ptr = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(SEM_K0_ACK));
++    volatile tt_l1_ptr uint32_t* k0_val_ptr = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(SEM_K0_VAL));
++    volatile tt_l1_ptr uint32_t* k1_ack_ptr = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(SEM_K1_ACK));
++    volatile tt_l1_ptr uint32_t* k1_val_ptr = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(SEM_K1_VAL));
++    const uint32_t k0_val_addr = get_semaphore(SEM_K0_VAL);
++    const uint32_t k1_val_addr = get_semaphore(SEM_K1_VAL);
++    const uint32_t one_l1_addr = get_semaphore(SEM_ONE);
++
++    const uint64_t s0_ack_noc = get_noc_addr(s0_x, s0_y, get_semaphore(SEM_K0_ACK));
++    const uint64_t s1_ack_noc = get_noc_addr(s1_x, s1_y, get_semaphore(SEM_K1_ACK));
++    const uint64_t k0_val_mcast = get_noc_multicast_addr(lo_x, lo_y, hi_x, hi_y, k0_val_addr);
++    const uint64_t k1_val_mcast = get_noc_multicast_addr(lo_x, lo_y, hi_x, hi_y, k1_val_addr);
++
++    // 1. Produce constant mask/scale tiles ONCE at kernel startup!
++    cb_reserve_back(cb_mask, 3);
++    uint16_t* mptr = reinterpret_cast<uint16_t*>(get_write_ptr(cb_mask));
++    fill_partial_mask_tile(mptr + 0u * 1024u, (V_PARTIAL > 0u) ? V_PARTIAL : 32u);
++    fill_partial_mask_tile(mptr + 1u * 1024u, (J_PARTIAL > 0u) ? J_PARTIAL : 32u);
++    fill_partial_mask_tile(mptr + 2u * 1024u, 0u);
++    asm volatile("" ::: "memory");
++    cb_push_back(cb_mask, 3);
++
++    cb_reserve_back(cb_scale, 1);
++    fill_const_bf16_tile(reinterpret_cast<uint16_t*>(get_write_ptr(cb_scale)), 0x3F80u);
++    asm volatile("" ::: "memory");
++    cb_push_back(cb_scale, 1);
++
++    cb_reserve_back(cb_qscale, 1);
++    fill_const_bf16_tile(reinterpret_cast<uint16_t*>(get_write_ptr(cb_qscale)), static_cast<uint16_t>(SCALE_BF16));
++    asm volatile("" ::: "memory");
++    cb_push_back(cb_qscale, 1);
++
++    const auto qv_acc = TensorAccessor(qv_a, qv_addr);
++    const auto kv_acc = TensorAccessor(kv_a, kv_addr);
++    const auto qj_acc = TensorAccessor(qj_a, qj_addr);
++    const auto kj_acc = TensorAccessor(kj_a, kj_addr);
++
++    const uint32_t total_q_tiles = q_v_tiles + (IS_JOINT ? j_tiles : 0u);
++    const uint32_t total_k_tiles = k_v_tiles + (IS_JOINT ? j_tiles : 0u);
++    const uint32_t total_groups  = NH * q_groups_head;
++    constexpr uint32_t NUM_RECV  = MCAST_N - 1u;
++
++    for (uint32_t g_idx = y; g_idx < total_groups; g_idx += NUM_ROWS) {
++        const uint32_t h = g_idx / q_groups_head;
++        const uint32_t g = g_idx % q_groups_head;
++        const uint32_t q_chunk = g * MCAST_N + x;
++        const bool active_q = (q_chunk < q_num_chunks);
++
++        // Read Q chunk if active
++        if (active_q) {
++            cb_reserve_back(cb_q, Q_CHUNK_TILES);
++            uint32_t q_ptr = get_write_ptr(cb_q);
++            const uint32_t q_row_base = q_chunk * SQ_T;
++            for (uint32_t r = 0; r < SQ_T; ++r) {
++                const uint32_t tr = q_row_base + r;
++                if (tr < q_v_tiles) {
++                    const uint32_t tid0 = (h * q_v_tiles + tr) * DHT;
++                    for (uint32_t d = 0; d < DHT; ++d) {
++                        noc_async_read_page(tid0 + d, qv_acc, q_ptr);
++                        q_ptr += TB;
++                    }
++                } else if (IS_JOINT && tr < total_q_tiles) {
++                    const uint32_t tid0 = (h * j_tiles + (tr - q_v_tiles)) * DHT;
++                    for (uint32_t d = 0; d < DHT; ++d) {
++                        noc_async_read_page(tid0 + d, qj_acc, q_ptr);
++                        q_ptr += TB;
++                    }
++                } else {
++                    // Pad Q rows: read tile 0 so values are finite (never NaN)
++                    for (uint32_t d = 0; d < DHT; ++d) {
++                        noc_async_read_page(d, qv_acc, q_ptr);
++                        q_ptr += TB;
++                    }
++                }
++            }
++            noc_async_read_barrier();
++            cb_push_back(cb_q, Q_CHUNK_TILES);
++        }
++
++        // Stream all K chunks in lockstep across the row via 2-sender row NOC multicast!
++        for (uint32_t kc = 0; kc < k_num_chunks; ++kc) {
++            const uint32_t k_row_base = kc * SK_T;
++            cb_reserve_back(cb_k, K_CHUNK_TILES);
++            const uint32_t k_base = get_write_ptr(cb_k);
++
++            if constexpr (MCAST_N == 1u) {
++                // Single-core fallback (no mcast)
++                for (uint32_t kt = 0; kt < SK_T; ++kt) {
++                    const uint32_t tr = k_row_base + kt;
++                    if (tr < k_v_tiles) {
++                        const uint32_t tid0 = (h * k_v_stride_t + tr) * DHT;
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            noc_async_read_page(tid0 + d, kv_acc, k_base + (d * SK_T + kt) * TB);
++                        }
++                    } else if (IS_JOINT && tr < total_k_tiles) {
++                        const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            noc_async_read_page(tid0 + d, kj_acc, k_base + (d * SK_T + kt) * TB);
++                        }
++                    } else {
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            noc_async_read_page(d, kv_acc, k_base + (d * SK_T + kt) * TB);
++                        }
++                    }
++                }
++                noc_async_read_barrier();
++            } else {
++                if (x != 0u)          noc_semaphore_inc(s0_ack_noc, 1u);
++                if (x != MCAST_N - 1u) noc_semaphore_inc(s1_ack_noc, 1u);
++
++                if (x == 0u) {
++                    // Sender 0: read d=0,1 into k_base + [0..2*SK_T-1]
++                    for (uint32_t kt = 0; kt < SK_T; ++kt) {
++                        const uint32_t tr = k_row_base + kt;
++                        if (tr < k_v_tiles) {
++                            const uint32_t tid0 = (h * k_v_stride_t + tr) * DHT;
++                            noc_async_read_page(tid0 + 0u, kv_acc, k_base + (0u * SK_T + kt) * TB);
++                            noc_async_read_page(tid0 + 1u, kv_acc, k_base + (1u * SK_T + kt) * TB);
++                        } else if (IS_JOINT && tr < total_k_tiles) {
++                            const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                            noc_async_read_page(tid0 + 0u, kj_acc, k_base + (0u * SK_T + kt) * TB);
++                            noc_async_read_page(tid0 + 1u, kj_acc, k_base + (1u * SK_T + kt) * TB);
++                        } else {
++                            noc_async_read_page(0u, kv_acc, k_base + (0u * SK_T + kt) * TB);
++                            noc_async_read_page(1u, kv_acc, k_base + (1u * SK_T + kt) * TB);
++                        }
++                    }
++                    noc_async_read_barrier();
++                    noc_semaphore_wait(k0_ack_ptr, NUM_RECV);
++                    noc_semaphore_set(k0_ack_ptr, 0u);
++                    const uint64_t dst_mcast = get_noc_multicast_addr(lo_x, lo_y, hi_x, hi_y, k_base);
++                    noc_async_write_multicast(k_base, dst_mcast, HALF_K_BYTES, NUM_RECV);
++                    noc_async_writes_flushed();
++                    noc_semaphore_set_multicast(one_l1_addr, k0_val_mcast, NUM_RECV);
++                    noc_semaphore_wait(k1_val_ptr, 1u);
++                    noc_semaphore_set(k1_val_ptr, 0u);
++                    noc_async_write_barrier();
++                } else if (x == MCAST_N - 1u) {
++                    // Sender 1: read d=2,3 into k_base + HALF_K_BYTES
++                    const uint32_t k_half1 = k_base + HALF_K_BYTES;
++                    for (uint32_t kt = 0; kt < SK_T; ++kt) {
++                        const uint32_t tr = k_row_base + kt;
++                        if (tr < k_v_tiles) {
++                            const uint32_t tid0 = (h * k_v_stride_t + tr) * DHT;
++                            noc_async_read_page(tid0 + 2u, kv_acc, k_half1 + (0u * SK_T + kt) * TB);
++                            noc_async_read_page(tid0 + 3u, kv_acc, k_half1 + (1u * SK_T + kt) * TB);
++                        } else if (IS_JOINT && tr < total_k_tiles) {
++                            const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                            noc_async_read_page(tid0 + 2u, kj_acc, k_half1 + (0u * SK_T + kt) * TB);
++                            noc_async_read_page(tid0 + 3u, kj_acc, k_half1 + (1u * SK_T + kt) * TB);
++                        } else {
++                            noc_async_read_page(2u, kv_acc, k_half1 + (0u * SK_T + kt) * TB);
++                            noc_async_read_page(3u, kv_acc, k_half1 + (1u * SK_T + kt) * TB);
++                        }
++                    }
++                    noc_async_read_barrier();
++                    noc_semaphore_wait(k1_ack_ptr, NUM_RECV);
++                    noc_semaphore_set(k1_ack_ptr, 0u);
++                    const uint64_t dst_mcast = get_noc_multicast_addr(lo_x, lo_y, hi_x, hi_y, k_half1);
++                    noc_async_write_multicast(k_half1, dst_mcast, HALF_K_BYTES, NUM_RECV);
++                    noc_async_writes_flushed();
++                    noc_semaphore_set_multicast(one_l1_addr, k1_val_mcast, NUM_RECV);
++                    noc_semaphore_wait(k0_val_ptr, 1u);
++                    noc_semaphore_set(k0_val_ptr, 0u);
++                    noc_async_write_barrier();
++                } else {
++                    noc_semaphore_wait(k0_val_ptr, 1u);
++                    noc_semaphore_set(k0_val_ptr, 0u);
++                    noc_semaphore_wait(k1_val_ptr, 1u);
++                    noc_semaphore_set(k1_val_ptr, 0u);
++                }
++            }
++
++            cb_push_back(cb_k, K_CHUNK_TILES);
++        }
++    }
++    noc_async_atomic_barrier();
++}
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_writer.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_writer.cpp
+new file mode 100644
+index 000000000..2b5dfbb31
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/h3_fa_bf8_writer.cpp
+@@ -0,0 +1,236 @@
++// SPDX-License-Identifier: Apache-2.0
++// h3_fa_bf8_writer.cpp: 110-core Blackhole Non-Causal HD=128 bfloat8_b FlashAttention NCRISC (NOC_1).
++//   - Streams V in parallel with BRISC's K stream via 2-sender row NOC_1 multicast!
++//   - x == 0 reads V[kt=0..SK_T/2-1, 0..3] (contiguous half), x == 10 reads V[kt=SK_T/2..SK_T-1, 0..3] (contiguous half).
++//   - Writes normalized O rows (bf16) directly to Ov and Oj (or single O when IS_JOINT == 0).
++
++#include <cstdint>
++#include "api/dataflow/dataflow_api.h"
++
++void kernel_main() {
++    constexpr uint32_t SQ_T        = get_compile_time_arg_val(0);
++    constexpr uint32_t SK_T        = get_compile_time_arg_val(1);
++    constexpr uint32_t NH          = get_compile_time_arg_val(2);
++    constexpr uint32_t IS_JOINT    = get_compile_time_arg_val(3);
++    constexpr uint32_t MCAST_N     = get_compile_time_arg_val(4);  // 11
++    constexpr uint32_t NUM_ROWS    = get_compile_time_arg_val(5);  // 10
++
++    constexpr auto vv_a = TensorAccessorArgs<6>();
++    constexpr auto ov_a = TensorAccessorArgs<vv_a.next_compile_time_args_offset()>();
++    constexpr auto vj_a = TensorAccessorArgs<ov_a.next_compile_time_args_offset()>();
++    constexpr auto oj_a = TensorAccessorArgs<vj_a.next_compile_time_args_offset()>();
++
++    const uint32_t vv_addr        = get_common_arg_val<uint32_t>(0);
++    const uint32_t ov_addr        = get_common_arg_val<uint32_t>(1);
++    const uint32_t vj_addr        = get_common_arg_val<uint32_t>(2);
++    const uint32_t oj_addr        = get_common_arg_val<uint32_t>(3);
++    const uint32_t q_v_tiles      = get_common_arg_val<uint32_t>(4);
++    const uint32_t k_v_tiles      = get_common_arg_val<uint32_t>(5);
++    const uint32_t j_tiles        = get_common_arg_val<uint32_t>(6);
++    const uint32_t q_num_chunks   = get_common_arg_val<uint32_t>(7);
++    const uint32_t k_num_chunks   = get_common_arg_val<uint32_t>(8);
++    const uint32_t q_groups_head  = get_common_arg_val<uint32_t>(9);
++    const uint32_t k_v_stride_t   = get_common_arg_val<uint32_t>(10);
++
++    const uint32_t x         = get_arg_val<uint32_t>(0);
++    const uint32_t y         = get_arg_val<uint32_t>(1);
++    const uint32_t s0_x      = get_arg_val<uint32_t>(2);
++    const uint32_t s0_y      = get_arg_val<uint32_t>(3);
++    const uint32_t s1_x      = get_arg_val<uint32_t>(4);
++    const uint32_t s1_y      = get_arg_val<uint32_t>(5);
++    const uint32_t lo_x      = get_arg_val<uint32_t>(6);
++    const uint32_t lo_y      = get_arg_val<uint32_t>(7);
++    const uint32_t hi_x      = get_arg_val<uint32_t>(8);
++    const uint32_t hi_y      = get_arg_val<uint32_t>(9);
++
++    constexpr uint32_t DHT = 4u;
++    constexpr uint32_t TB  = 1088u;  // bfloat8_b tile bytes
++    constexpr uint32_t OUT_TB = 2048u;  // bfloat16 tile bytes
++    constexpr uint32_t SK_HALF = SK_T / 2u;
++    constexpr uint32_t V_CHUNK_TILES = SK_T * DHT;
++    constexpr uint32_t HALF_V_BYTES  = (SK_HALF * DHT) * TB;
++
++    constexpr uint32_t cb_v   = 2;
++    constexpr uint32_t cb_out = 16;
++
++    constexpr uint32_t SEM_V0_ACK = 4;
++    constexpr uint32_t SEM_V0_VAL = 5;
++    constexpr uint32_t SEM_V1_ACK = 6;
++    constexpr uint32_t SEM_V1_VAL = 7;
++    constexpr uint32_t SEM_ONE    = 8;
++
++    volatile tt_l1_ptr uint32_t* v0_ack_ptr = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(SEM_V0_ACK));
++    volatile tt_l1_ptr uint32_t* v0_val_ptr = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(SEM_V0_VAL));
++    volatile tt_l1_ptr uint32_t* v1_ack_ptr = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(SEM_V1_ACK));
++    volatile tt_l1_ptr uint32_t* v1_val_ptr = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(SEM_V1_VAL));
++    const uint32_t v0_val_addr = get_semaphore(SEM_V0_VAL);
++    const uint32_t v1_val_addr = get_semaphore(SEM_V1_VAL);
++    const uint32_t one_l1_addr = get_semaphore(SEM_ONE);
++
++    const uint64_t s0_ack_noc = get_noc_addr(s0_x, s0_y, get_semaphore(SEM_V0_ACK));
++    const uint64_t s1_ack_noc = get_noc_addr(s1_x, s1_y, get_semaphore(SEM_V1_ACK));
++    // CRITICAL: Blackhole NOC_1 multicast requires swapped (hi_x, hi_y, lo_x, lo_y)!
++    const uint64_t v0_val_mcast = get_noc_multicast_addr(hi_x, hi_y, lo_x, lo_y, v0_val_addr);
++    const uint64_t v1_val_mcast = get_noc_multicast_addr(hi_x, hi_y, lo_x, lo_y, v1_val_addr);
++
++    const auto vv_acc = TensorAccessor(vv_a, vv_addr);
++    const auto ov_acc = TensorAccessor(ov_a, ov_addr);
++    const auto vj_acc = TensorAccessor(vj_a, vj_addr);
++    const auto oj_acc = TensorAccessor(oj_a, oj_addr);
++
++    const uint32_t total_q_tiles = q_v_tiles + (IS_JOINT ? j_tiles : 0u);
++    const uint32_t total_k_tiles = k_v_tiles + (IS_JOINT ? j_tiles : 0u);
++    const uint32_t total_groups  = NH * q_groups_head;
++    constexpr uint32_t NUM_RECV  = MCAST_N - 1u;
++
++    for (uint32_t g_idx = y; g_idx < total_groups; g_idx += NUM_ROWS) {
++        const uint32_t h = g_idx / q_groups_head;
++        const uint32_t g = g_idx % q_groups_head;
++        const uint32_t q_chunk = g * MCAST_N + x;
++        const bool active_q = (q_chunk < q_num_chunks);
++
++        // Stream all V chunks in lockstep across the row via 2-sender row NOC_1 multicast!
++        for (uint32_t kc = 0; kc < k_num_chunks; ++kc) {
++            const uint32_t k_row_base = kc * SK_T;
++            cb_reserve_back(cb_v, V_CHUNK_TILES);
++            const uint32_t v_base = get_write_ptr(cb_v);
++
++            if constexpr (MCAST_N == 1u) {
++                uint32_t v_ptr = v_base;
++                for (uint32_t kt = 0; kt < SK_T; ++kt) {
++                    const uint32_t tr = k_row_base + kt;
++                    if (tr < k_v_tiles) {
++                        const uint32_t tid0 = (h * k_v_stride_t + tr) * DHT;
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            noc_async_read_page(tid0 + d, vv_acc, v_ptr);
++                            v_ptr += TB;
++                        }
++                    } else if (IS_JOINT && tr < total_k_tiles) {
++                        const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            noc_async_read_page(tid0 + d, vj_acc, v_ptr);
++                            v_ptr += TB;
++                        }
++                    } else {
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            noc_async_read_page(d, vv_acc, v_ptr);
++                            v_ptr += TB;
++                        }
++                    }
++                }
++                noc_async_read_barrier();
++            } else {
++                if (x != 0u)           noc_semaphore_inc(s0_ack_noc, 1u);
++                if (x != MCAST_N - 1u) noc_semaphore_inc(s1_ack_noc, 1u);
++
++                if (x == 0u) {
++                    // Sender 0: read kt = 0 .. SK_HALF - 1 into v_base
++                    uint32_t v_ptr = v_base;
++                    for (uint32_t kt = 0; kt < SK_HALF; ++kt) {
++                        const uint32_t tr = k_row_base + kt;
++                        if (tr < k_v_tiles) {
++                            const uint32_t tid0 = (h * k_v_stride_t + tr) * DHT;
++                            for (uint32_t d = 0; d < DHT; ++d) {
++                                noc_async_read_page(tid0 + d, vv_acc, v_ptr);
++                                v_ptr += TB;
++                            }
++                        } else if (IS_JOINT && tr < total_k_tiles) {
++                            const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                            for (uint32_t d = 0; d < DHT; ++d) {
++                                noc_async_read_page(tid0 + d, vj_acc, v_ptr);
++                                v_ptr += TB;
++                            }
++                        } else {
++                            for (uint32_t d = 0; d < DHT; ++d) {
++                                noc_async_read_page(d, vv_acc, v_ptr);
++                                v_ptr += TB;
++                            }
++                        }
++                    }
++                    noc_async_read_barrier();
++                    noc_semaphore_wait(v0_ack_ptr, NUM_RECV);
++                    noc_semaphore_set(v0_ack_ptr, 0u);
++                    const uint64_t dst_mcast = get_noc_multicast_addr(hi_x, hi_y, lo_x, lo_y, v_base);
++                    noc_async_write_multicast(v_base, dst_mcast, HALF_V_BYTES, NUM_RECV);
++                    noc_async_writes_flushed();
++                    noc_semaphore_set_multicast(one_l1_addr, v0_val_mcast, NUM_RECV);
++                    noc_semaphore_wait(v1_val_ptr, 1u);
++                    noc_semaphore_set(v1_val_ptr, 0u);
++                    noc_async_write_barrier();
++                } else if (x == MCAST_N - 1u) {
++                    // Sender 1: read kt = SK_HALF .. SK_T - 1 into v_base + HALF_V_BYTES
++                    const uint32_t v_half1 = v_base + HALF_V_BYTES;
++                    uint32_t v_ptr = v_half1;
++                    for (uint32_t kt = SK_HALF; kt < SK_T; ++kt) {
++                        const uint32_t tr = k_row_base + kt;
++                        if (tr < k_v_tiles) {
++                            const uint32_t tid0 = (h * k_v_stride_t + tr) * DHT;
++                            for (uint32_t d = 0; d < DHT; ++d) {
++                                noc_async_read_page(tid0 + d, vv_acc, v_ptr);
++                                v_ptr += TB;
++                            }
++                        } else if (IS_JOINT && tr < total_k_tiles) {
++                            const uint32_t tid0 = (h * j_tiles + (tr - k_v_tiles)) * DHT;
++                            for (uint32_t d = 0; d < DHT; ++d) {
++                                noc_async_read_page(tid0 + d, vj_acc, v_ptr);
++                                v_ptr += TB;
++                            }
++                        } else {
++                            for (uint32_t d = 0; d < DHT; ++d) {
++                                noc_async_read_page(d, vv_acc, v_ptr);
++                                v_ptr += TB;
++                            }
++                        }
++                    }
++                    noc_async_read_barrier();
++                    noc_semaphore_wait(v1_ack_ptr, NUM_RECV);
++                    noc_semaphore_set(v1_ack_ptr, 0u);
++                    const uint64_t dst_mcast = get_noc_multicast_addr(hi_x, hi_y, lo_x, lo_y, v_half1);
++                    noc_async_write_multicast(v_half1, dst_mcast, HALF_V_BYTES, NUM_RECV);
++                    noc_async_writes_flushed();
++                    noc_semaphore_set_multicast(one_l1_addr, v1_val_mcast, NUM_RECV);
++                    noc_semaphore_wait(v0_val_ptr, 1u);
++                    noc_semaphore_set(v0_val_ptr, 0u);
++                    noc_async_write_barrier();
++                } else {
++                    noc_semaphore_wait(v0_val_ptr, 1u);
++                    noc_semaphore_set(v0_val_ptr, 0u);
++                    noc_semaphore_wait(v1_val_ptr, 1u);
++                    noc_semaphore_set(v1_val_ptr, 0u);
++                }
++            }
++
++            cb_push_back(cb_v, V_CHUNK_TILES);
++        }
++
++        // Write normalized O chunk (SQ_T rows of DHT=4 tiles each, streamed 2 rows = 8 tiles at a time)
++        if (active_q) {
++            const uint32_t q_row_base = q_chunk * SQ_T;
++            for (uint32_t r0 = 0; r0 < SQ_T; r0 += 2u) {
++                cb_wait_front(cb_out, 2u * DHT);
++                uint32_t o_ptr = get_read_ptr(cb_out);
++                for (uint32_t dr = 0; dr < 2u; ++dr) {
++                    const uint32_t tr = q_row_base + r0 + dr;
++                    if (tr < q_v_tiles) {
++                        const uint32_t tid0 = (h * q_v_tiles + tr) * DHT;
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            noc_async_write_page(tid0 + d, ov_acc, o_ptr);
++                            o_ptr += OUT_TB;
++                        }
++                    } else if (IS_JOINT && tr < total_q_tiles) {
++                        const uint32_t tid0 = (h * j_tiles + (tr - q_v_tiles)) * DHT;
++                        for (uint32_t d = 0; d < DHT; ++d) {
++                            noc_async_write_page(tid0 + d, oj_acc, o_ptr);
++                            o_ptr += OUT_TB;
++                        }
++                    } else {
++                        o_ptr += DHT * OUT_TB;
++                    }
++                }
++                noc_async_write_barrier();
++                cb_pop_front(cb_out, 2u * DHT);
++            }
++        }
++    }
++    noc_async_atomic_barrier();
++}
+diff --git a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+index 85c10b46e..a5fcdd220 100644
+--- a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
++++ b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+@@ -38,6 +38,7 @@ from ....utils.mochi import get_rot_transformation_mat
+ from ....utils.tensor import prepare_for_fused_swiglu
+ from .fused_heads import FusedH3Heads
+ from .fused_rms_mod import FusedH3RmsMod
++from .h3_fa_bf8 import h3_fa_bf8
+ 
+ TILE = 32
+ HID = 5376
+@@ -103,10 +104,15 @@ class H3Config:
+         self.fused_rms = _ENV("H3_FUSED_RMS", "1" if fast else "0") == "1"
+ 
+         self.sp = int(_ENV("H3_SP", "1"))
+-        self.sp_attn = _ENV("H3_SP_ATTN", "ring")  # ring | exp_ring | ag
++        self.sp_attn = _ENV("H3_SP_ATTN", "ag" if _ENV("H3_CUSTOM_FA") == "1" else "ring")  # ring | exp_ring | ag
+         self.sp_links = int(_ENV("H3_SP_LINKS", "4" if self.sp == 2 else "2"))
+         self.sp_topology = _ENV("H3_SP_TOPOLOGY", "ring" if self.sp == 4 else "linear")
+         self.cache_ro = _ENV("H3_CACHE_RO", "")
++        self.custom_fa = _ENV("H3_CUSTOM_FA") == "1"
++        self.fa_qt = int(_ENV("H3_FA_QT", "8"))
++        self.fa_kt = int(_ENV("H3_FA_KT", "32"))
++        self.fa_mcast = _ENV("H3_FA_MCAST", "col5")
++        self.fa_exp_approx = _ENV("H3_FA_EXP_APPROX", "1") == "1"
+ 
+ 
+ class H3Transformer:
+@@ -336,11 +342,11 @@ class H3Transformer:
+             if K == 5376 and N == 21504:
+                 mb, kb, nb, sh, sw = (16, 6, 8, 2, 4)
+             elif K == 7168 and N == 5376:
+-                mb, kb, nb, sh, sw = (12, 8, 12, 2, 4) if act_bf8 else (16, 8, 8, 2, 4)
++                mb, kb, nb, sh, sw = (12, 8, 12, 2, 4) if act_bf8 else (12, 8, 8, 2, 4)
+             elif swiglu:
+-                mb, kb, nb, sh, sw = (12, 8, 12, 2, 4)
++                mb, kb, nb, sh, sw = (12, 6, 12, 2, 4) if self.sp > 1 else (12, 8, 12, 2, 4)
+             elif K == 14336 and N == 5376:
+-                mb, kb, nb, sh, sw = (12, 8, 12, 2, 4) if act_bf8 else (16, 8, 8, 2, 4)
++                mb, kb, nb, sh, sw = (12, 6, 12, 2, 4) if self.sp > 1 else ((12, 8, 12, 2, 4) if act_bf8 else (12, 8, 8, 2, 4))
+             else:
+                 mb, kb, nb, sh, sw = (12, 8, 8, 2, 4)
+         return ttnn.MinimalMatmulConfig(
+@@ -402,6 +408,16 @@ class H3Transformer:
+ 
+     def _sdpa(self, qv, kv, vv, qj, kj, vj):
+         if self.sp == 1:
++            if self.cfg.custom_fa and qv.dtype == ttnn.bfloat8_b:
++                return h3_fa_bf8(
++                    self.dev, qv, kv, vv, qj, kj, vj,
++                    q_chunk_tiles=self.cfg.fa_qt,
++                    k_chunk_tiles=self.cfg.fa_kt,
++                    mcast_mode=self.cfg.fa_mcast,
++                    use_mcast=(self.cfg.fa_mcast != "none"),
++                    exp_approx=self.cfg.fa_exp_approx,
++                    math_fidelity="LoFi" if self.cfg.sdpa_fid == ttnn.MathFidelity.LoFi else "HiFi2",
++                )
+             return ttnn.transformer.joint_scaled_dot_product_attention(
+                 qv, kv, vv, qj, kj, vj, joint_strategy="rear", program_config=self.sdpa_cfg,
+                 compute_kernel_config=self.ck_sdpa,
+@@ -461,6 +477,17 @@ class H3Transformer:
+             vv_full = self.ccl.all_gather_persistent_buffer(vv, dim=2, mesh_axis=self.sp_axis)
+             if self.local_sdpa_fn is not None:
+                 return self.local_sdpa_fn(qv, kv_full, vv_full, qj, kj, vj, logical_n=self.Nv)
++            if self.cfg.custom_fa and qv.dtype == ttnn.bfloat8_b:
++                return h3_fa_bf8(
++                    self.dev, qv, kv_full, vv_full, qj, kj, vj,
++                    q_chunk_tiles=self.cfg.fa_qt,
++                    k_chunk_tiles=self.cfg.fa_kt,
++                    mcast_mode=self.cfg.fa_mcast,
++                    use_mcast=(self.cfg.fa_mcast != "none"),
++                    exp_approx=self.cfg.fa_exp_approx,
++                    math_fidelity="LoFi" if self.cfg.sdpa_fid == ttnn.MathFidelity.LoFi else "HiFi2",
++                    logical_nk_v=self.Nv,
++                )
+             nv_local = qv.shape[-2]
+             lj = qj.shape[-2]
+             q_cat = ttnn.concat([qv, qj], dim=2)
+-- 
+2.54.0
+

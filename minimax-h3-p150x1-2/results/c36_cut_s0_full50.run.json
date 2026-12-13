@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-10 21:28:51",
+  "model": "MiniMax-H3-Ref2VA-Full50-SP2-Sparse35",
+  "commit": "ep6/h3 @ 78792d1d2",
+  "clip": "c36_cut",
+  "seed": 0,
+  "cards": "1,2",
+  "height": 768,
+  "width": 1344,
+  "frames": 124,
+  "steps": 50,
+  "dit": "transformer_ref",
+  "stack": "SP=2 + h3_fa_bf8_sparse (0.35 col2) + Ref2VA J-sharding + parallel VAE fast",
+  "prompt": "Stylized oil-painted cinematic shot in rich dark navy, glowing teal water, and warm golden circuit traces. The honey-blonde woman in her fitted midnight-navy velvet jacket with golden circuit-trace lapels and dark navy trousers stands in a radiant golden spotlight on the circuit-trace bridge at twilight, performing an expressive sweeping dance turn with her arms lifting wide as translucent golden circuit rings and glowing cinema frames orbit smoothly around her above the glowing teal moat. Smooth cinematic push-in camera, fluid pop-rock choreography, one single continuous shot, no cuts, no text.",
+  "refs": [
+    "/mnt/nvme/h3/refs/mvep7/sing-close.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-front.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-back.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-bridge-cinema.png"
+  ],
+  "seconds": {
+    "prep": 126,
+    "tables": 35,
+    "loop": 619,
+    "vae_mux": 58,
+    "total": 838
+  }
+}

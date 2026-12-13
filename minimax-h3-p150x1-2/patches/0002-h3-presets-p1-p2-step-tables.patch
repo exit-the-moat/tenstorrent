@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Exit the Moat <no-reply@exit-the-moat.com>
+Date: Sun, 29 Nov 2026 21:26:40 +0100
+Subject: [PATCH] ep6 (h3): presets P1 (k512 + LoFi matmuls) / P2 (+ bf8 q/k/v
+ + LoFi SDPA), per-step on-card AdaLN tables, profiling mode, card Qwen3-VL
+ text encoder (layers 0..49, PCC 0.999994), SDPA sweep, power logger, HANDOFF
+
+---
+ .../transformers/minimax_h3/transformer_h3.py | 26 +++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+index 115904c9d..7d68a5615 100644
+--- a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
++++ b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+@@ -377,6 +377,32 @@ class H3Transformer:
+             ttnn.deallocate(t)
+         return mv, mj
+ 
++    def upload_step_mods(self, tv_all, tj_all):
++        """One upload per step (H3_STEP_MODS=1): tv_all [nb, 6, D] (V row), tj_all [nb, K, 6, D] (J rows' distinct
++        AdaLN rows, K <= 32). The per-block tensors are cut on the card in block_mods()."""
++        dev = self.dev
++        nb = tv_all.shape[0]
++        self._tv = ttnn.from_torch(tv_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16), dtype=ttnn.bfloat16,
++                                   layout=ttnn.TILE_LAYOUT, device=dev)
++        K = tj_all.shape[1]
++        tj = torch.zeros(nb, 32, 6 * HID, dtype=torch.bfloat16)
++        tj[:, :K] = tj_all.reshape(nb, K, 6 * HID).to(torch.bfloat16)
++        self._tj = ttnn.from_torch(tj.reshape(1, 1, nb * 32, 6 * HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
++                                   device=dev)
++
++    def free_step_mods(self):
++        self.free([self._tv, self._tj])
++
++    def block_mods(self, k):
++        mv = [ttnn.slice(self._tv, [0, 0, k * 6 + m, 0], [1, 1, k * 6 + m + 1, HID]) for m in range(6)]
++        t = ttnn.slice(self._tj, [0, 0, k * 32, 0], [1, 1, k * 32 + 32, 6 * HID])
++        allj = ttnn.matmul(self.j_onehot, t, dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(t)
++        L = allj.shape[-2]
++        mj = [ttnn.slice(allj, [0, 0, 0, m * HID], [1, 1, L, (m + 1) * HID]) for m in range(6)]
++        ttnn.deallocate(allj)
++        return mv, mj
++
+     @staticmethod
+     def free(ts):
+         for t in ts:
+-- 
+2.54.0
+

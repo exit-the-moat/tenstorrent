@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-10 21:40:40",
+  "model": "MiniMax-H3-Ref2VA-Full50-SP2-Sparse35",
+  "commit": "ep6/h3 @ 78792d1d2",
+  "clip": "c39_cut",
+  "seed": 2,
+  "cards": "0,3",
+  "height": 768,
+  "width": 1344,
+  "frames": 124,
+  "steps": 50,
+  "dit": "transformer_ref",
+  "stack": "SP=2 + h3_fa_bf8_sparse (0.35 col2) + Ref2VA J-sharding + parallel VAE fast",
+  "prompt": "Stylized oil-painted cinematic shot in glowing golden sunrise over sparkling teal water and golden circuit traces. The tall honey-blonde woman in her fitted midnight-navy velvet stage jacket with golden circuit-trace embroidery on front and back, fitted dark navy trousers and dark boots dances triumphantly down the golden circuit-trace bridge toward the sunlit horizon, spinning joyfully with wavy honey-blonde hair glowing in warm dawn light and lifting both hands in celebration as golden circuit sparks shimmer across the moat. Smooth triumphant glide camera, fluid pop-rock concert choreography, one single continuous shot, no cuts, no text.",
+  "refs": [
+    "/mnt/nvme/h3/refs/mvep7/sing-close.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-front.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-back.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-dance.png"
+  ],
+  "seconds": {
+    "prep": 82,
+    "tables": 22,
+    "loop": 575,
+    "vae_mux": 54,
+    "total": 733
+  }
+}

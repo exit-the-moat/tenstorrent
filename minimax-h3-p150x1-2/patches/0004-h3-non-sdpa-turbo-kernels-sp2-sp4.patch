@@ -1,0 +1,1880 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Exit the Moat <no-reply@exit-the-moat.com>
+Date: Thu, 10 Dec 2026 17:38:42 +0100
+Subject: [PATCH] h3: non-SDPA turbo kernels (430-496 TF linears, 1-prog fused
+ heads/rms) + SP=2/SP=4 multi-card support
+
+---
+ .../transformers/minimax_h3/fused_heads.py    | 167 ++++++++
+ .../transformers/minimax_h3/fused_rms_mod.py  | 140 +++++++
+ .../kernels/compute_fused_heads.cpp           | 257 ++++++++++++
+ .../kernels/compute_fused_rms_mod.cpp         | 259 ++++++++++++
+ .../minimax_h3/kernels/reader_fused_heads.cpp | 130 ++++++
+ .../kernels/reader_fused_rms_mod.cpp          |  98 +++++
+ .../minimax_h3/kernels/writer_fused_heads.cpp |  67 ++++
+ .../kernels/writer_fused_rms_mod.cpp          |  56 +++
+ .../transformers/minimax_h3/transformer_h3.py | 375 ++++++++++++++----
+ 9 files changed, 1467 insertions(+), 82 deletions(-)
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/fused_heads.py
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/fused_rms_mod.py
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/compute_fused_heads.cpp
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/compute_fused_rms_mod.cpp
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/reader_fused_heads.cpp
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/reader_fused_rms_mod.cpp
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/writer_fused_heads.cpp
+ create mode 100644 models/tt_dit/models/transformers/minimax_h3/kernels/writer_fused_rms_mod.cpp
+
+diff --git a/models/tt_dit/models/transformers/minimax_h3/fused_heads.py b/models/tt_dit/models/transformers/minimax_h3/fused_heads.py
+new file mode 100644
+index 000000000..b38d156ed
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/fused_heads.py
+@@ -0,0 +1,167 @@
++# SPDX-License-Identifier: Apache-2.0
++"""1-program 110-core fused H3 QKV-split + QK-RMSNorm + Interleaved RoPE + bf8/bf16 pack via ttnn.generic_op."""
++from __future__ import annotations
++
++import os
++import torch
++import ttnn
++
++NH = 56
++HD = 128
++WT = 4
++_KDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernels")
++_READER = os.path.join(_KDIR, "reader_fused_heads.cpp")
++_WRITER = os.path.join(_KDIR, "writer_fused_heads.cpp")
++_COMPUTE = os.path.join(_KDIR, "compute_fused_heads.cpp")
++
++_TILE_BYTES = {
++    ttnn.bfloat16: 2048,
++    ttnn.float32: 4096,
++    ttnn.bfloat8_b: 1088,
++}
++
++
++class FusedH3Heads:
++    """Reusable 1-program 110-core fused _heads() runner (works SPMD on 1/2/4-card meshes)."""
++
++    def __init__(self, device, trans_mat, eps=1e-5, fidelity=ttnn.MathFidelity.HiFi4):
++        self.dev = device
++        self.grid = device.compute_with_storage_grid_size()
++        self.trans_mat = trans_mat
++        self.fidelity = fidelity
++        scal = torch.full((32, 32), 1.0 / HD, dtype=torch.bfloat16)
++        epst = torch.full((32, 32), float(eps), dtype=torch.float32)
++        self.scal = ttnn.from_torch(scal, dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=device)
++        self.eps = ttnn.from_torch(epst, dtype=ttnn.float32, layout=ttnn.TILE_LAYOUT, device=device)
++
++    def deallocate(self):
++        ttnn.deallocate(self.scal)
++        ttnn.deallocate(self.eps)
++
++    def __call__(self, qkv, qn, kn, cos, sin, out_dtype=ttnn.bfloat8_b):
++        S = qkv.shape[-2]
++        Sp = qkv.padded_shape[-2]
++        Ht = Sp // 32
++        dev = self.dev
++        gx, gy = self.grid.x, self.grid.y
++        ncores = gx * gy
++
++        # Adaptive H_GRP: sequential row-major DRAM access + 112x cos/sin reuse when Ht >= 440;
++        # finer head splitting when Ht is smaller so all 110 cores stay saturated.
++        if Ht >= 440:
++            h_grp = NH
++        elif Ht >= 110:
++            h_grp = 14
++        else:
++            h_grp = 4
++        n_grps = NH // h_grp
++        total_units = Ht * n_grps
++
++        out_shape = ttnn.Shape([1, NH, S, HD])
++        q_out = ttnn.allocate_tensor_on_device(out_shape, out_dtype, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG)
++        k_out = ttnn.allocate_tensor_on_device(out_shape, out_dtype, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG)
++        v_out = ttnn.allocate_tensor_on_device(out_shape, out_dtype, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG)
++
++        all_cores = ttnn.CoreRangeSet([ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(gx - 1, gy - 1))])
++
++        def mk_cb(idx, dtype, ntiles):
++            ps = _TILE_BYTES[dtype]
++            return ttnn.CBDescriptor(
++                total_size=ntiles * ps,
++                core_ranges=all_cores,
++                format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=idx, data_format=dtype, page_size=ps)],
++            )
++
++        cbs = [
++            mk_cb(0, qkv.dtype, 16),   # cb_x (4x4-tile pipeline)
++            mk_cb(1, ttnn.bfloat16, 4),    # cb_qn
++            mk_cb(2, ttnn.bfloat16, 4),    # cb_kn
++            mk_cb(3, ttnn.bfloat16, 8),    # cb_cos (double buffered)
++            mk_cb(4, ttnn.bfloat16, 8),    # cb_sin (double buffered)
++            mk_cb(5, ttnn.bfloat16, 1),    # cb_tmat
++            mk_cb(6, ttnn.bfloat16, 1),    # cb_scal
++            mk_cb(7, ttnn.float32, 1),     # cb_eps
++            mk_cb(16, out_dtype, 16),      # cb_out (4x4-tile pipeline)
++            mk_cb(24, ttnn.float32, 4),    # cb_x2
++            mk_cb(25, ttnn.float32, 1),    # cb_mean
++            mk_cb(26, ttnn.float32, 1),    # cb_inv
++            mk_cb(27, ttnn.bfloat16, 4),   # cb_tmp
++            mk_cb(28, ttnn.bfloat16, 4),   # cb_norm
++            mk_cb(29, ttnn.bfloat16, 4),   # cb_rot
++            mk_cb(30, ttnn.bfloat16, 4),   # cb_c
++            mk_cb(31, ttnn.bfloat16, 4),   # cb_s
++        ]
++
++        reader_ct = [h_grp, n_grps]
++        for t in (qkv, qn, kn, cos, sin, self.trans_mat, self.scal, self.eps):
++            reader_ct.extend(ttnn.TensorAccessorArgs(t).get_compile_time_args())
++
++        writer_ct = [h_grp, n_grps]
++        for t in (q_out, k_out, v_out):
++            writer_ct.extend(ttnn.TensorAccessorArgs(t).get_compile_time_args())
++
++        compute_ct = [h_grp]
++
++        qkv_addr = qkv.buffer_address()
++        qn_addr = qn.buffer_address()
++        kn_addr = kn.buffer_address()
++        cos_addr = cos.buffer_address()
++        sin_addr = sin.buffer_address()
++        tmat_addr = self.trans_mat.buffer_address()
++        scal_addr = self.scal.buffer_address()
++        eps_addr = self.eps.buffer_address()
++        q_addr = q_out.buffer_address()
++        k_addr = k_out.buffer_address()
++        v_addr = v_out.buffer_address()
++
++        r_rt = ttnn.RuntimeArgs()
++        w_rt = ttnn.RuntimeArgs()
++        c_rt = ttnn.RuntimeArgs()
++
++        base = total_units // ncores
++        rem = total_units % ncores
++        cur = 0
++        cidx = 0
++        for x in range(gx):
++            for y in range(gy):
++                cnt = base + (1 if cidx < rem else 0)
++                u0, u1 = cur, cur + cnt
++                cur = u1
++                cidx += 1
++                r_rt[x][y] = [qkv_addr, qn_addr, kn_addr, cos_addr, sin_addr, tmat_addr, scal_addr, eps_addr, Ht, u0, u1]
++                w_rt[x][y] = [q_addr, k_addr, v_addr, Ht, u0, u1]
++                c_rt[x][y] = [cnt]
++
++        r_kd = ttnn.KernelDescriptor(
++            kernel_source=_READER,
++            source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++            core_ranges=all_cores,
++            compile_time_args=reader_ct,
++            runtime_args=r_rt,
++            config=ttnn.ReaderConfigDescriptor(),
++        )
++        w_kd = ttnn.KernelDescriptor(
++            kernel_source=_WRITER,
++            source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++            core_ranges=all_cores,
++            compile_time_args=writer_ct,
++            runtime_args=w_rt,
++            config=ttnn.WriterConfigDescriptor(),
++        )
++        ccfg = ttnn.ComputeConfigDescriptor()
++        ccfg.math_fidelity = self.fidelity
++        ccfg.fp32_dest_acc_en = True
++        ccfg.math_approx_mode = False
++        c_kd = ttnn.KernelDescriptor(
++            kernel_source=_COMPUTE,
++            source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++            core_ranges=all_cores,
++            compile_time_args=compute_ct,
++            runtime_args=c_rt,
++            config=ccfg,
++        )
++
++        prog = ttnn.ProgramDescriptor(kernels=[r_kd, w_kd, c_kd], semaphores=[], cbs=cbs)
++        io = [qkv, qn, kn, cos, sin, self.trans_mat, self.scal, self.eps, q_out, k_out, v_out]
++        ttnn.generic_op(io, prog)
++        return q_out, k_out, v_out
+\ No newline at end of file
+diff --git a/models/tt_dit/models/transformers/minimax_h3/fused_rms_mod.py b/models/tt_dit/models/transformers/minimax_h3/fused_rms_mod.py
+new file mode 100644
+index 000000000..d7175cda5
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/fused_rms_mod.py
+@@ -0,0 +1,140 @@
++# SPDX-License-Identifier: Apache-2.0
++"""1-program 110-core fused H3 (optional addcmul) + RMSNorm + AdaLN + optional bf8 pack via ttnn.generic_op."""
++from __future__ import annotations
++
++import os
++import torch
++import ttnn
++
++HID = 5376
++WT = HID // 32  # 168
++_KDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernels")
++_READER = os.path.join(_KDIR, "reader_fused_rms_mod.cpp")
++_WRITER = os.path.join(_KDIR, "writer_fused_rms_mod.cpp")
++_COMPUTE = os.path.join(_KDIR, "compute_fused_rms_mod.cpp")
++
++_TILE_BYTES = {
++    ttnn.bfloat16: 2048,
++    ttnn.float32: 4096,
++    ttnn.bfloat8_b: 1088,
++}
++
++
++class FusedH3RmsMod:
++    """Fuses rms_norm(x, A, B) [-> bf8/bf16] AND addcmul(x, av, G) + rms_norm(x2, A, B) [-> bf8/bf16]."""
++
++    def __init__(self, device, eps=1e-5):
++        self.dev = device
++        self.grid = device.compute_with_storage_grid_size()
++        scal = torch.full((32, 32), 1.0 / HID, dtype=torch.float32)
++        epst = torch.full((32, 32), float(eps), dtype=torch.float32)
++        self.scal = ttnn.from_torch(scal, dtype=ttnn.float32, layout=ttnn.TILE_LAYOUT, device=device)
++        self.eps = ttnn.from_torch(epst, dtype=ttnn.float32, layout=ttnn.TILE_LAYOUT, device=device)
++
++    def deallocate(self):
++        ttnn.deallocate(self.scal)
++        ttnn.deallocate(self.eps)
++
++    def rms_mod(self, x, A, B, out_dtype=ttnn.bfloat16):
++        """hv = rms_norm(x) * A + B -> out_dtype (bf8 or bf16)."""
++        return self._run(x, A, B, av=None, G=None, out_dtype=out_dtype)[0]
++
++    def addcmul_rms_mod(self, x, av, G, A, B, out_dtype=ttnn.bfloat16):
++        """x2 = x + av * G (bf16); hv = rms_norm(x2) * A + B (out_dtype). Returns (hv, x2)."""
++        return self._run(x, A, B, av=av, G=G, out_dtype=out_dtype)
++
++    def _run(self, x, A, B, av=None, G=None, out_dtype=ttnn.bfloat16):
++        do_addcmul = 1 if av is not None else 0
++        S = x.shape[-2]
++        Sp = x.padded_shape[-2]
++        Ht = Sp // 32
++        dev = self.dev
++        gx, gy = self.grid.x, self.grid.y
++        ncores = gx * gy
++
++        out_shape = ttnn.Shape([1, 1, S, HID])
++        hv_out = ttnn.allocate_tensor_on_device(out_shape, out_dtype, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG)
++        if do_addcmul:
++            res_out = ttnn.allocate_tensor_on_device(out_shape, ttnn.bfloat16, ttnn.TILE_LAYOUT, dev, ttnn.DRAM_MEMORY_CONFIG)
++        else:
++            res_out = hv_out  # dummy accessor when unused
++            av = x
++            G = A
++
++        all_cores = ttnn.CoreRangeSet([ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(gx - 1, gy - 1))])
++
++        def mk_cb(idx, dtype, ntiles):
++            ps = _TILE_BYTES[dtype]
++            return ttnn.CBDescriptor(
++                total_size=ntiles * ps,
++                core_ranges=all_cores,
++                format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=idx, data_format=dtype, page_size=ps)],
++            )
++
++        cbs = [
++            mk_cb(0, ttnn.bfloat16, 8 if do_addcmul else WT),
++            mk_cb(1, ttnn.bfloat16, WT),
++            mk_cb(2, ttnn.bfloat16, WT),
++            mk_cb(3, ttnn.float32, 1),
++            mk_cb(4, ttnn.float32, 1),
++            mk_cb(16, out_dtype, 16),
++            mk_cb(25, ttnn.float32, 4),
++            mk_cb(26, ttnn.float32, 1),
++            mk_cb(27, ttnn.float32, 1),
++            mk_cb(28, ttnn.bfloat16, 4),
++            mk_cb(29, ttnn.bfloat16, 4),
++        ]
++        if do_addcmul:
++            cbs.extend([
++                mk_cb(5, ttnn.bfloat16, 8),
++                mk_cb(6, ttnn.bfloat16, 8),
++                mk_cb(18, ttnn.bfloat16, 16),
++                mk_cb(24, ttnn.bfloat16, WT),
++                mk_cb(30, ttnn.bfloat16, 4),
++            ])
++
++        reader_ct = [WT, do_addcmul]
++        for t in (x, A, B, self.scal, self.eps, av, G):
++            reader_ct.extend(ttnn.TensorAccessorArgs(t).get_compile_time_args())
++
++        writer_ct = [WT, do_addcmul]
++        for t in (hv_out, res_out):
++            writer_ct.extend(ttnn.TensorAccessorArgs(t).get_compile_time_args())
++
++        compute_ct = [WT, do_addcmul]
++
++        r_rt, w_rt, c_rt = ttnn.RuntimeArgs(), ttnn.RuntimeArgs(), ttnn.RuntimeArgs()
++        base = Ht // ncores
++        rem = Ht % ncores
++        cur, cidx = 0, 0
++        addrs_r = [t.buffer_address() for t in (x, A, B, self.scal, self.eps, av, G)]
++        addrs_w = [hv_out.buffer_address(), res_out.buffer_address()]
++        for cx in range(gx):
++            for cy in range(gy):
++                cnt = base + (1 if cidx < rem else 0)
++                r0, r1 = cur, cur + cnt
++                cur = r1
++                cidx += 1
++                r_rt[cx][cy] = addrs_r + [r0, r1]
++                w_rt[cx][cy] = addrs_w + [r0, r1]
++                c_rt[cx][cy] = [cnt]
++
++        r_kd = ttnn.KernelDescriptor(kernel_source=_READER, source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++                                     core_ranges=all_cores, compile_time_args=reader_ct, runtime_args=r_rt,
++                                     config=ttnn.ReaderConfigDescriptor())
++        w_kd = ttnn.KernelDescriptor(kernel_source=_WRITER, source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++                                     core_ranges=all_cores, compile_time_args=writer_ct, runtime_args=w_rt,
++                                     config=ttnn.WriterConfigDescriptor())
++        ccfg = ttnn.ComputeConfigDescriptor()
++        ccfg.math_fidelity = ttnn.MathFidelity.HiFi4
++        ccfg.fp32_dest_acc_en = True
++        ccfg.math_approx_mode = False
++        c_kd = ttnn.KernelDescriptor(kernel_source=_COMPUTE, source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
++                                     core_ranges=all_cores, compile_time_args=compute_ct, runtime_args=c_rt,
++                                     config=ccfg)
++        prog = ttnn.ProgramDescriptor(kernels=[r_kd, w_kd, c_kd], semaphores=[], cbs=cbs)
++        io = [x, A, B, self.scal, self.eps, hv_out]
++        if do_addcmul:
++            io.extend([av, G, res_out])
++        ttnn.generic_op(io, prog)
++        return (hv_out, res_out) if do_addcmul else (hv_out, None)
+\ No newline at end of file
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/compute_fused_heads.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/compute_fused_heads.cpp
+new file mode 100644
+index 000000000..2b1b14e52
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/compute_fused_heads.cpp
+@@ -0,0 +1,257 @@
++// SPDX-License-Identifier: Apache-2.0
++// Compute kernel for fused H3 QKV split + QK RMSNorm (FP32) + Interleaved RoPE + bf8/bf16 pack.
++#include <cstdint>
++#define REDUCE_OP PoolType::SUM
++#define REDUCE_DIM ReduceDim::REDUCE_ROW
++#include "api/compute/common.h"
++#include "api/compute/tile_move_copy.h"
++#include "api/compute/eltwise_binary.h"
++#include "api/compute/bcast.h"
++#include "api/compute/reduce.h"
++#include "api/compute/matmul.h"
++#include "api/compute/eltwise_unary/eltwise_unary.h"
++#include "api/compute/eltwise_unary/rsqrt.h"
++
++constexpr uint32_t Wt      = 4;
++constexpr uint32_t cb_x    = 0;
++constexpr uint32_t cb_qn   = 1;
++constexpr uint32_t cb_kn   = 2;
++constexpr uint32_t cb_cos  = 3;
++constexpr uint32_t cb_sin  = 4;
++constexpr uint32_t cb_tmat = 5;
++constexpr uint32_t cb_scal = 6;
++constexpr uint32_t cb_eps  = 7;
++constexpr uint32_t cb_out  = 16;
++
++constexpr uint32_t cb_x2   = 24;  // fp32, 4 tiles
++constexpr uint32_t cb_mean = 25;  // fp32, 1 tile
++constexpr uint32_t cb_inv  = 26;  // fp32, 1 tile
++constexpr uint32_t cb_tmp  = 27;  // bf16, 4 tiles
++constexpr uint32_t cb_norm = 28;  // bf16, 4 tiles
++constexpr uint32_t cb_rot  = 29;  // bf16, 4 tiles
++constexpr uint32_t cb_c    = 30;  // bf16, 4 tiles
++constexpr uint32_t cb_s    = 31;  // bf16, 4 tiles
++
++static ALWI void process_qk(uint32_t cb_gamma) {
++    cb_wait_front(cb_x, Wt);
++
++    // 1. x^2 -> cb_x2 (fp32)
++    cb_reserve_back(cb_x2, Wt);
++    reconfig_data_format(cb_x, cb_x);
++    pack_reconfig_data_format(cb_x2);
++    mul_tiles_init(cb_x, cb_x);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        mul_tiles(cb_x, cb_x, j, j, j);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        pack_tile(j, cb_x2);
++    }
++    tile_regs_release();
++    cb_push_back(cb_x2, Wt);
++
++    // 2. mean(x^2) across Wt=4 tiles -> cb_mean (fp32, col 0)
++    cb_wait_front(cb_x2, Wt);
++    cb_reserve_back(cb_mean, 1);
++    reconfig_data_format(cb_scal, cb_x2);
++    pack_reconfig_data_format(cb_mean);
++    reduce_init<PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_x2, cb_scal, cb_mean);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        reduce_tile<PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_x2, cb_scal, j, 0, 0);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    pack_tile(0, cb_mean);
++    tile_regs_release();
++    reduce_uninit();
++    cb_pop_front(cb_x2, Wt);
++    cb_push_back(cb_mean, 1);
++
++    // 3. inv_rms = rsqrt(mean(x^2) + eps) -> cb_inv (fp32, col 0)
++    cb_wait_front(cb_mean, 1);
++    cb_reserve_back(cb_inv, 1);
++    reconfig_data_format(cb_mean, cb_eps);
++    pack_reconfig_data_format(cb_inv);
++    add_tiles_init(cb_mean, cb_eps);
++    tile_regs_acquire();
++    add_tiles(cb_mean, cb_eps, 0, 0, 0);
++    rsqrt_tile_init();
++    rsqrt_tile(0);
++    tile_regs_commit();
++    tile_regs_wait();
++    pack_tile(0, cb_inv);
++    tile_regs_release();
++    cb_pop_front(cb_mean, 1);
++    cb_push_back(cb_inv, 1);
++
++    // 4a. tmp = x * bcast_col(inv_rms) -> cb_tmp (bf16)
++    cb_wait_front(cb_inv, 1);
++    cb_reserve_back(cb_tmp, Wt);
++    reconfig_data_format(cb_x, cb_inv);
++    pack_reconfig_data_format(cb_tmp);
++    mul_bcast_cols_init_short(cb_x, cb_inv);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        mul_tiles_bcast_cols(cb_x, cb_inv, j, 0, j);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        pack_tile(j, cb_tmp);
++    }
++    tile_regs_release();
++    cb_pop_front(cb_x, Wt);
++    cb_pop_front(cb_inv, 1);
++    cb_push_back(cb_tmp, Wt);
++
++    // 4b. norm = tmp * bcast_row(gamma) -> cb_norm (bf16)
++    cb_wait_front(cb_tmp, Wt);
++    cb_reserve_back(cb_norm, Wt);
++    reconfig_data_format(cb_tmp, cb_gamma);
++    pack_reconfig_data_format(cb_norm);
++    mul_bcast_rows_init_short(cb_tmp, cb_gamma);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        mul_tiles_bcast_rows(cb_tmp, cb_gamma, j, j, j);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        pack_tile(j, cb_norm);
++    }
++    tile_regs_release();
++    cb_pop_front(cb_tmp, Wt);
++    cb_push_back(cb_norm, Wt);
++
++    // 5a. rot = norm @ trans_mat -> cb_rot (bf16)
++    cb_wait_front(cb_norm, Wt);
++    cb_reserve_back(cb_rot, Wt);
++    reconfig_data_format(cb_tmat, cb_norm);
++    pack_reconfig_data_format(cb_rot);
++    matmul_init(cb_norm, cb_tmat);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        matmul_tiles(cb_norm, cb_tmat, j, 0, j);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        pack_tile(j, cb_rot);
++    }
++    tile_regs_release();
++    cb_push_back(cb_rot, Wt);
++
++    // 5b. c = norm * cos -> cb_c (bf16)
++    cb_reserve_back(cb_c, Wt);
++    reconfig_data_format(cb_norm, cb_cos);
++    pack_reconfig_data_format(cb_c);
++    mul_tiles_init(cb_norm, cb_cos);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        mul_tiles(cb_norm, cb_cos, j, j, j);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        pack_tile(j, cb_c);
++    }
++    tile_regs_release();
++    cb_pop_front(cb_norm, Wt);
++    cb_push_back(cb_c, Wt);
++
++    // 5c. s = rot * sin -> cb_s (bf16)
++    cb_wait_front(cb_rot, Wt);
++    cb_reserve_back(cb_s, Wt);
++    reconfig_data_format(cb_rot, cb_sin);
++    pack_reconfig_data_format(cb_s);
++    mul_tiles_init(cb_rot, cb_sin);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        mul_tiles(cb_rot, cb_sin, j, j, j);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        pack_tile(j, cb_s);
++    }
++    tile_regs_release();
++    cb_pop_front(cb_rot, Wt);
++    cb_push_back(cb_s, Wt);
++
++    // 5d. out = c + s -> cb_out (bf8 or bf16)
++    cb_wait_front(cb_c, Wt);
++    cb_wait_front(cb_s, Wt);
++    cb_reserve_back(cb_out, Wt);
++    reconfig_data_format(cb_c, cb_s);
++    pack_reconfig_data_format(cb_out);
++    add_tiles_init(cb_c, cb_s);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        add_tiles(cb_c, cb_s, j, j, j);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        pack_tile(j, cb_out);
++    }
++    tile_regs_release();
++    cb_pop_front(cb_c, Wt);
++    cb_pop_front(cb_s, Wt);
++    cb_push_back(cb_out, Wt);
++}
++
++static ALWI void process_v() {
++    cb_wait_front(cb_x, Wt);
++    cb_reserve_back(cb_out, Wt);
++    reconfig_data_format_srca(cb_x);
++    pack_reconfig_data_format(cb_out);
++    copy_tile_to_dst_init_short(cb_x);
++    tile_regs_acquire();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        copy_tile(cb_x, j, j);
++    }
++    tile_regs_commit();
++    tile_regs_wait();
++    for (uint32_t j = 0; j < Wt; ++j) {
++        pack_tile(j, cb_out);
++    }
++    tile_regs_release();
++    cb_pop_front(cb_x, Wt);
++    cb_push_back(cb_out, Wt);
++}
++
++void kernel_main() {
++    const uint32_t num_units = get_arg_val<uint32_t>(0);
++    constexpr uint32_t H_GRP = get_compile_time_arg_val(0);
++
++    if (num_units == 0) return;
++
++    binary_op_init_common(cb_x, cb_x, cb_x2);
++
++    cb_wait_front(cb_qn, Wt);
++    cb_wait_front(cb_kn, Wt);
++    cb_wait_front(cb_tmat, 1);
++    cb_wait_front(cb_scal, 1);
++    cb_wait_front(cb_eps, 1);
++
++    for (uint32_t u = 0; u < num_units; ++u) {
++        cb_wait_front(cb_cos, Wt);
++        cb_wait_front(cb_sin, Wt);
++        for (uint32_t hi = 0; hi < H_GRP; ++hi) {
++            process_qk(cb_qn);
++            process_qk(cb_kn);
++            process_v();
++        }
++        cb_pop_front(cb_cos, Wt);
++        cb_pop_front(cb_sin, Wt);
++    }
++
++    cb_pop_front(cb_qn, Wt);
++    cb_pop_front(cb_kn, Wt);
++    cb_pop_front(cb_tmat, 1);
++    cb_pop_front(cb_scal, 1);
++    cb_pop_front(cb_eps, 1);
++}
+\ No newline at end of file
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/compute_fused_rms_mod.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/compute_fused_rms_mod.cpp
+new file mode 100644
+index 000000000..d1bc681db
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/compute_fused_rms_mod.cpp
+@@ -0,0 +1,259 @@
++// SPDX-License-Identifier: Apache-2.0
++// Compute kernel for fused H3 (optional addcmul) + RMSNorm (FP32) + AdaLN (A*norm + B) + optional bf8 pack.
++#include <cstdint>
++#define REDUCE_OP PoolType::SUM
++#define REDUCE_DIM ReduceDim::REDUCE_ROW
++#include "api/compute/common.h"
++#include "api/compute/tile_move_copy.h"
++#include "api/compute/eltwise_binary.h"
++#include "api/compute/bcast.h"
++#include "api/compute/reduce.h"
++#include "api/compute/eltwise_unary/eltwise_unary.h"
++#include "api/compute/eltwise_unary/rsqrt.h"
++
++void kernel_main() {
++    const uint32_t num_rows = get_arg_val<uint32_t>(0);
++    constexpr uint32_t Wt         = get_compile_time_arg_val(0);
++    constexpr uint32_t DO_ADDCMUL = get_compile_time_arg_val(1);
++    constexpr uint32_t CHUNK      = 4;
++
++    if (num_rows == 0) return;
++
++    constexpr uint32_t cb_x     = 0;
++    constexpr uint32_t cb_a     = 1;
++    constexpr uint32_t cb_b     = 2;
++    constexpr uint32_t cb_scal  = 3;
++    constexpr uint32_t cb_eps   = 4;
++    constexpr uint32_t cb_av    = 5;
++    constexpr uint32_t cb_g     = 6;
++    constexpr uint32_t cb_out   = 16;
++    constexpr uint32_t cb_res_w = 18;  // writer copy of xv2 (8 tiles, only when DO_ADDCMUL)
++
++    constexpr uint32_t cb_xbuf  = 24;  // bf16, Wt tiles (only when DO_ADDCMUL: caches xv2 in L1 for pass 2)
++    constexpr uint32_t cb_x2    = 25;  // fp32, 4 tiles
++    constexpr uint32_t cb_mean  = 26;  // fp32, 1 tile
++    constexpr uint32_t cb_inv   = 27;  // fp32, 1 tile
++    constexpr uint32_t cb_tmp1  = 28;  // bf16, 4 tiles
++    constexpr uint32_t cb_tmp2  = 29;  // bf16, 4 tiles
++    constexpr uint32_t cb_ag    = 30;  // bf16, 4 tiles (only when DO_ADDCMUL: av * g)
++
++    binary_op_init_common(cb_x, cb_x, cb_x2);
++
++    cb_wait_front(cb_a, Wt);
++    cb_wait_front(cb_b, Wt);
++    cb_wait_front(cb_scal, 1);
++    cb_wait_front(cb_eps, 1);
++
++    for (uint32_t r = 0; r < num_rows; ++r) {
++        if constexpr (DO_ADDCMUL) {
++            // Pass 1a: compute xv2 = x + av * bcast_row(g), store in cb_xbuf (L1) AND push to cb_res_w (DRAM)
++            cb_reserve_back(cb_xbuf, Wt);
++            for (uint32_t j = 0; j < Wt; j += CHUNK) {
++                cb_wait_front(cb_x, CHUNK);
++                cb_wait_front(cb_av, CHUNK);
++                cb_wait_front(cb_g, CHUNK);
++
++                // ag = av * bcast_row(g)
++                cb_reserve_back(cb_ag, CHUNK);
++                reconfig_data_format(cb_av, cb_g);
++                pack_reconfig_data_format(cb_ag);
++                mul_bcast_rows_init_short(cb_av, cb_g);
++                tile_regs_acquire();
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    mul_tiles_bcast_rows(cb_av, cb_g, k, k, k);
++                }
++                tile_regs_commit();
++                tile_regs_wait();
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    pack_tile(k, cb_ag);
++                }
++                tile_regs_release();
++                cb_pop_front(cb_av, CHUNK);
++                cb_pop_front(cb_g, CHUNK);
++                cb_push_back(cb_ag, CHUNK);
++
++                // xv2 = x + ag -> pack to BOTH cb_xbuf and cb_res_w
++                cb_wait_front(cb_ag, CHUNK);
++                cb_reserve_back(cb_res_w, CHUNK);
++                reconfig_data_format(cb_x, cb_ag);
++                pack_reconfig_data_format(cb_xbuf);
++                add_tiles_init(cb_x, cb_ag);
++                tile_regs_acquire();
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    add_tiles(cb_x, cb_ag, k, k, k);
++                }
++                tile_regs_commit();
++                tile_regs_wait();
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    pack_tile(k, cb_xbuf);
++                }
++                pack_reconfig_data_format(cb_res_w);
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    pack_tile(k, cb_res_w);
++                }
++                tile_regs_release();
++                cb_pop_front(cb_x, CHUNK);
++                cb_pop_front(cb_ag, CHUNK);
++                cb_push_back(cb_res_w, CHUNK);
++            }
++            cb_push_back(cb_xbuf, Wt);
++        }
++
++        constexpr uint32_t cb_src = DO_ADDCMUL ? cb_xbuf : cb_x;
++        cb_wait_front(cb_src, Wt);
++
++        // Pass 1b: mean(x^2) in FP32 across all Wt tiles
++        // Accumulate partial sums in cb_mean (or chunked reduce_tile into dst 0)
++        cb_reserve_back(cb_mean, 1);
++        for (uint32_t j = 0; j < Wt; j += CHUNK) {
++            cb_reserve_back(cb_x2, CHUNK);
++            reconfig_data_format(cb_src, cb_src);
++            pack_reconfig_data_format(cb_x2);
++            mul_tiles_init(cb_src, cb_src);
++            tile_regs_acquire();
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                mul_tiles(cb_src, cb_src, j + k, j + k, k);
++            }
++            tile_regs_commit();
++            tile_regs_wait();
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                pack_tile(k, cb_x2);
++            }
++            tile_regs_release();
++            cb_push_back(cb_x2, CHUNK);
++
++            cb_wait_front(cb_x2, CHUNK);
++            if (j == 0) {
++                reconfig_data_format(cb_scal, cb_x2);
++                pack_reconfig_data_format(cb_mean);
++                reduce_init<PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_x2, cb_scal, cb_mean);
++                tile_regs_acquire();
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    reduce_tile<PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_x2, cb_scal, k, 0, 0);
++                }
++                tile_regs_commit();
++                tile_regs_wait();
++                pack_tile(0, cb_mean);
++                tile_regs_release();
++                reduce_uninit();
++                cb_push_back(cb_mean, 1);
++            } else {
++                // Reduce this chunk into dst 1, add previous cb_mean into dst 0? Simpler: load cb_mean -> dst0 via copy_tile, then reduce_tile into dst 0!
++                cb_wait_front(cb_mean, 1);
++                cb_reserve_back(cb_inv, 1);  // temp 1-tile partial
++                reconfig_data_format(cb_scal, cb_x2);
++                pack_reconfig_data_format(cb_inv);
++                reduce_init<PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_x2, cb_scal, cb_inv);
++                tile_regs_acquire();
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    reduce_tile<PoolType::SUM, ReduceDim::REDUCE_ROW>(cb_x2, cb_scal, k, 0, 0);
++                }
++                tile_regs_commit();
++                tile_regs_wait();
++                pack_tile(0, cb_inv);
++                tile_regs_release();
++                reduce_uninit();
++                cb_push_back(cb_inv, 1);
++
++                cb_wait_front(cb_inv, 1);
++                reconfig_data_format(cb_mean, cb_inv);
++                pack_reconfig_data_format(cb_mean);
++                add_tiles_init(cb_mean, cb_inv);
++                tile_regs_acquire();
++                add_tiles(cb_mean, cb_inv, 0, 0, 0);
++                tile_regs_commit();
++                tile_regs_wait();
++                cb_pop_front(cb_mean, 1);
++                cb_pop_front(cb_inv, 1);
++                cb_reserve_back(cb_mean, 1);
++                pack_tile(0, cb_mean);
++                tile_regs_release();
++                cb_push_back(cb_mean, 1);
++            }
++            cb_pop_front(cb_x2, CHUNK);
++        }
++
++        // inv_rms = rsqrt(mean + eps)
++        cb_wait_front(cb_mean, 1);
++        cb_reserve_back(cb_inv, 1);
++        reconfig_data_format(cb_mean, cb_eps);
++        pack_reconfig_data_format(cb_inv);
++        add_tiles_init(cb_mean, cb_eps);
++        tile_regs_acquire();
++        add_tiles(cb_mean, cb_eps, 0, 0, 0);
++        rsqrt_tile_init();
++        rsqrt_tile(0);
++        tile_regs_commit();
++        tile_regs_wait();
++        pack_tile(0, cb_inv);
++        tile_regs_release();
++        cb_pop_front(cb_mean, 1);
++        cb_push_back(cb_inv, 1);
++
++        // Pass 2: out[j] = (src[j] * bcast_col(inv)) * bcast_row(A[j]) + bcast_row(B[j]) -> cb_out (bf8 or bf16)
++        cb_wait_front(cb_inv, 1);
++        for (uint32_t j = 0; j < Wt; j += CHUNK) {
++            // tmp1 = src * bcast_col(inv)
++            cb_reserve_back(cb_tmp1, CHUNK);
++            reconfig_data_format(cb_src, cb_inv);
++            pack_reconfig_data_format(cb_tmp1);
++            mul_bcast_cols_init_short(cb_src, cb_inv);
++            tile_regs_acquire();
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                mul_tiles_bcast_cols(cb_src, cb_inv, j + k, 0, k);
++            }
++            tile_regs_commit();
++            tile_regs_wait();
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                pack_tile(k, cb_tmp1);
++            }
++            tile_regs_release();
++            cb_push_back(cb_tmp1, CHUNK);
++
++            // tmp2 = tmp1 * bcast_row(A)
++            cb_wait_front(cb_tmp1, CHUNK);
++            cb_reserve_back(cb_tmp2, CHUNK);
++            reconfig_data_format(cb_tmp1, cb_a);
++            pack_reconfig_data_format(cb_tmp2);
++            mul_bcast_rows_init_short(cb_tmp1, cb_a);
++            tile_regs_acquire();
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                mul_tiles_bcast_rows(cb_tmp1, cb_a, k, j + k, k);
++            }
++            tile_regs_commit();
++            tile_regs_wait();
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                pack_tile(k, cb_tmp2);
++            }
++            tile_regs_release();
++            cb_pop_front(cb_tmp1, CHUNK);
++            cb_push_back(cb_tmp2, CHUNK);
++
++            // out = tmp2 + bcast_row(B) -> cb_out (bf8 or bf16!)
++            cb_wait_front(cb_tmp2, CHUNK);
++            cb_reserve_back(cb_out, CHUNK);
++            reconfig_data_format(cb_tmp2, cb_b);
++            pack_reconfig_data_format(cb_out);
++            add_bcast_rows_init_short(cb_tmp2, cb_b);
++            tile_regs_acquire();
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                add_tiles_bcast_rows(cb_tmp2, cb_b, k, j + k, k);
++            }
++            tile_regs_commit();
++            tile_regs_wait();
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                pack_tile(k, cb_out);
++            }
++            tile_regs_release();
++            cb_pop_front(cb_tmp2, CHUNK);
++            cb_push_back(cb_out, CHUNK);
++        }
++        cb_pop_front(cb_inv, 1);
++        cb_pop_front(cb_src, Wt);
++    }
++
++    cb_pop_front(cb_a, Wt);
++    cb_pop_front(cb_b, Wt);
++    cb_pop_front(cb_scal, 1);
++    cb_pop_front(cb_eps, 1);
++}
+\ No newline at end of file
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/reader_fused_heads.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/reader_fused_heads.cpp
+new file mode 100644
+index 000000000..d9ce3758a
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/reader_fused_heads.cpp
+@@ -0,0 +1,130 @@
++// SPDX-License-Identifier: Apache-2.0
++// Streaming 4-tile Reader for fused H3 QKV split + QK RMSNorm + Interleaved RoPE + bf8/bf16 pack.
++#include <cstdint>
++#include "api/dataflow/dataflow_api.h"
++
++void kernel_main() {
++    const uint32_t qkv_addr  = get_arg_val<uint32_t>(0);
++    const uint32_t qn_addr   = get_arg_val<uint32_t>(1);
++    const uint32_t kn_addr   = get_arg_val<uint32_t>(2);
++    const uint32_t cos_addr  = get_arg_val<uint32_t>(3);
++    const uint32_t sin_addr  = get_arg_val<uint32_t>(4);
++    const uint32_t tmat_addr = get_arg_val<uint32_t>(5);
++    const uint32_t scal_addr = get_arg_val<uint32_t>(6);
++    const uint32_t eps_addr  = get_arg_val<uint32_t>(7);
++    const uint32_t Ht        = get_arg_val<uint32_t>(8);
++    const uint32_t u_start   = get_arg_val<uint32_t>(9);
++    const uint32_t u_end     = get_arg_val<uint32_t>(10);
++
++    constexpr uint32_t H_GRP  = get_compile_time_arg_val(0);
++    constexpr uint32_t N_GRPS = get_compile_time_arg_val(1);
++    constexpr uint32_t NH     = 56;
++    constexpr uint32_t Wt     = 4;
++    constexpr uint32_t QKV_WT = 3 * NH * Wt;
++
++    constexpr auto qkv_args  = TensorAccessorArgs<2>();
++    constexpr auto qn_args   = TensorAccessorArgs<qkv_args.next_compile_time_args_offset()>();
++    constexpr auto kn_args   = TensorAccessorArgs<qn_args.next_compile_time_args_offset()>();
++    constexpr auto cos_args  = TensorAccessorArgs<kn_args.next_compile_time_args_offset()>();
++    constexpr auto sin_args  = TensorAccessorArgs<cos_args.next_compile_time_args_offset()>();
++    constexpr auto tmat_args = TensorAccessorArgs<sin_args.next_compile_time_args_offset()>();
++    constexpr auto scal_args = TensorAccessorArgs<tmat_args.next_compile_time_args_offset()>();
++    constexpr auto eps_args  = TensorAccessorArgs<scal_args.next_compile_time_args_offset()>();
++
++    const auto s_qkv  = TensorAccessor(qkv_args,  qkv_addr);
++    const auto s_qn   = TensorAccessor(qn_args,   qn_addr);
++    const auto s_kn   = TensorAccessor(kn_args,   kn_addr);
++    const auto s_cos  = TensorAccessor(cos_args,  cos_addr);
++    const auto s_sin  = TensorAccessor(sin_args,  sin_addr);
++    const auto s_tmat = TensorAccessor(tmat_args, tmat_addr);
++    const auto s_scal = TensorAccessor(scal_args, scal_addr);
++    const auto s_eps  = TensorAccessor(eps_args,  eps_addr);
++
++    constexpr uint32_t cb_x    = 0;
++    constexpr uint32_t cb_qn   = 1;
++    constexpr uint32_t cb_kn   = 2;
++    constexpr uint32_t cb_cos  = 3;
++    constexpr uint32_t cb_sin  = 4;
++    constexpr uint32_t cb_tmat = 5;
++    constexpr uint32_t cb_scal = 6;
++    constexpr uint32_t cb_eps  = 7;
++
++    const uint32_t tile_bf16 = get_tile_size(cb_x);
++    if (u_start >= u_end) return;
++
++    cb_reserve_back(cb_qn, Wt);
++    cb_reserve_back(cb_kn, Wt);
++    cb_reserve_back(cb_tmat, 1);
++    cb_reserve_back(cb_scal, 1);
++    cb_reserve_back(cb_eps, 1);
++
++    uint32_t l1_qn = get_write_ptr(cb_qn);
++    uint32_t l1_kn = get_write_ptr(cb_kn);
++    for (uint32_t j = 0; j < Wt; ++j) {
++        noc_async_read_page(j, s_qn, l1_qn + j * tile_bf16);
++        noc_async_read_page(j, s_kn, l1_kn + j * tile_bf16);
++    }
++    noc_async_read_page(0, s_tmat, get_write_ptr(cb_tmat));
++    noc_async_read_page(0, s_scal, get_write_ptr(cb_scal));
++    noc_async_read_page(0, s_eps,  get_write_ptr(cb_eps));
++    noc_async_read_barrier();
++
++    cb_push_back(cb_qn, Wt);
++    cb_push_back(cb_kn, Wt);
++    cb_push_back(cb_tmat, 1);
++    cb_push_back(cb_scal, 1);
++    cb_push_back(cb_eps, 1);
++
++    for (uint32_t u = u_start; u < u_end; ++u) {
++        const uint32_t s = u / N_GRPS;
++        const uint32_t g = u % N_GRPS;
++        const uint32_t h0 = g * H_GRP;
++        const uint32_t row_base = s * QKV_WT;
++        const uint32_t cs_base = s * Wt;
++
++        cb_reserve_back(cb_cos, Wt);
++        cb_reserve_back(cb_sin, Wt);
++        uint32_t l1_cos = get_write_ptr(cb_cos);
++        uint32_t l1_sin = get_write_ptr(cb_sin);
++        for (uint32_t j = 0; j < Wt; ++j) {
++            noc_async_read_page(cs_base + j, s_cos, l1_cos + j * tile_bf16);
++            noc_async_read_page(cs_base + j, s_sin, l1_sin + j * tile_bf16);
++        }
++        noc_async_read_barrier();
++        cb_push_back(cb_cos, Wt);
++        cb_push_back(cb_sin, Wt);
++
++        for (uint32_t hi = 0; hi < H_GRP; ++hi) {
++            const uint32_t h = h0 + hi;
++            // Q
++            cb_reserve_back(cb_x, Wt);
++            uint32_t l1_q = get_write_ptr(cb_x);
++            const uint32_t q_base = row_base + h * Wt;
++            for (uint32_t j = 0; j < Wt; ++j) {
++                noc_async_read_page(q_base + j, s_qkv, l1_q + j * tile_bf16);
++            }
++            noc_async_read_barrier();
++            cb_push_back(cb_x, Wt);
++
++            // K
++            cb_reserve_back(cb_x, Wt);
++            uint32_t l1_k = get_write_ptr(cb_x);
++            const uint32_t k_base = row_base + (NH + h) * Wt;
++            for (uint32_t j = 0; j < Wt; ++j) {
++                noc_async_read_page(k_base + j, s_qkv, l1_k + j * tile_bf16);
++            }
++            noc_async_read_barrier();
++            cb_push_back(cb_x, Wt);
++
++            // V
++            cb_reserve_back(cb_x, Wt);
++            uint32_t l1_v = get_write_ptr(cb_x);
++            const uint32_t v_base = row_base + (2 * NH + h) * Wt;
++            for (uint32_t j = 0; j < Wt; ++j) {
++                noc_async_read_page(v_base + j, s_qkv, l1_v + j * tile_bf16);
++            }
++            noc_async_read_barrier();
++            cb_push_back(cb_x, Wt);
++        }
++    }
++}
+\ No newline at end of file
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/reader_fused_rms_mod.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/reader_fused_rms_mod.cpp
+new file mode 100644
+index 000000000..389b4da2b
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/reader_fused_rms_mod.cpp
+@@ -0,0 +1,98 @@
++// SPDX-License-Identifier: Apache-2.0
++// Reader for fused H3 (optional addcmul) + RMSNorm + AdaLN (A*norm + B) + optional bf8 pack.
++#include <cstdint>
++#include "api/dataflow/dataflow_api.h"
++
++void kernel_main() {
++    const uint32_t x_addr    = get_arg_val<uint32_t>(0);
++    const uint32_t a_addr    = get_arg_val<uint32_t>(1);
++    const uint32_t b_addr    = get_arg_val<uint32_t>(2);
++    const uint32_t scal_addr = get_arg_val<uint32_t>(3);
++    const uint32_t eps_addr  = get_arg_val<uint32_t>(4);
++    const uint32_t av_addr   = get_arg_val<uint32_t>(5);
++    const uint32_t g_addr    = get_arg_val<uint32_t>(6);
++    const uint32_t r_start   = get_arg_val<uint32_t>(7);
++    const uint32_t r_end     = get_arg_val<uint32_t>(8);
++
++    constexpr uint32_t Wt        = get_compile_time_arg_val(0);  // 168 for HID=5376
++    constexpr uint32_t DO_ADDCMUL = get_compile_time_arg_val(1);
++    constexpr uint32_t CHUNK     = 4;
++
++    constexpr auto x_args    = TensorAccessorArgs<2>();
++    constexpr auto a_args    = TensorAccessorArgs<x_args.next_compile_time_args_offset()>();
++    constexpr auto b_args    = TensorAccessorArgs<a_args.next_compile_time_args_offset()>();
++    constexpr auto scal_args = TensorAccessorArgs<b_args.next_compile_time_args_offset()>();
++    constexpr auto eps_args  = TensorAccessorArgs<scal_args.next_compile_time_args_offset()>();
++    constexpr auto av_args   = TensorAccessorArgs<eps_args.next_compile_time_args_offset()>();
++    constexpr auto g_args    = TensorAccessorArgs<av_args.next_compile_time_args_offset()>();
++
++    const auto s_x    = TensorAccessor(x_args, x_addr);
++    const auto s_a    = TensorAccessor(a_args, a_addr);
++    const auto s_b    = TensorAccessor(b_args, b_addr);
++    const auto s_scal = TensorAccessor(scal_args, scal_addr);
++    const auto s_eps  = TensorAccessor(eps_args, eps_addr);
++    const auto s_av   = TensorAccessor(av_args, av_addr);
++    const auto s_g    = TensorAccessor(g_args, g_addr);
++
++    constexpr uint32_t cb_x    = 0;   // bf16, Wt tiles (or CHUNK*2 when DO_ADDCMUL)
++    constexpr uint32_t cb_a    = 1;   // bf16, Wt tiles (resident in L1!)
++    constexpr uint32_t cb_b    = 2;   // bf16, Wt tiles (resident in L1!)
++    constexpr uint32_t cb_scal = 3;   // fp32, 1 tile (1/5376)
++    constexpr uint32_t cb_eps  = 4;   // fp32, 1 tile (1e-5)
++    constexpr uint32_t cb_av   = 5;   // bf16, 8 tiles (only when DO_ADDCMUL)
++    constexpr uint32_t cb_g    = 6;   // bf16, 8 tiles (only when DO_ADDCMUL)
++
++    const uint32_t tile_bf16 = get_tile_size(cb_x);
++    if (r_start >= r_end) return;
++
++    // Load A, B, scal, eps ONCE per core into L1!
++    cb_reserve_back(cb_a, Wt);
++    cb_reserve_back(cb_b, Wt);
++    cb_reserve_back(cb_scal, 1);
++    cb_reserve_back(cb_eps, 1);
++    uint32_t l1_a = get_write_ptr(cb_a);
++    uint32_t l1_b = get_write_ptr(cb_b);
++    for (uint32_t j = 0; j < Wt; ++j) {
++        noc_async_read_page(j, s_a, l1_a + j * tile_bf16);
++        noc_async_read_page(j, s_b, l1_b + j * tile_bf16);
++    }
++    noc_async_read_page(0, s_scal, get_write_ptr(cb_scal));
++    noc_async_read_page(0, s_eps,  get_write_ptr(cb_eps));
++    noc_async_read_barrier();
++    cb_push_back(cb_a, Wt);
++    cb_push_back(cb_b, Wt);
++    cb_push_back(cb_scal, 1);
++    cb_push_back(cb_eps, 1);
++
++    for (uint32_t r = r_start; r < r_end; ++r) {
++        const uint32_t row_base = r * Wt;
++        if constexpr (DO_ADDCMUL) {
++            for (uint32_t j = 0; j < Wt; j += CHUNK) {
++                cb_reserve_back(cb_x, CHUNK);
++                cb_reserve_back(cb_av, CHUNK);
++                cb_reserve_back(cb_g, CHUNK);
++                uint32_t lx = get_write_ptr(cb_x);
++                uint32_t lav = get_write_ptr(cb_av);
++                uint32_t lg = get_write_ptr(cb_g);
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    noc_async_read_page(row_base + j + k, s_x,  lx  + k * tile_bf16);
++                    noc_async_read_page(row_base + j + k, s_av, lav + k * tile_bf16);
++                    noc_async_read_page(j + k,            s_g,  lg  + k * tile_bf16);
++                }
++                noc_async_read_barrier();
++                cb_push_back(cb_x, CHUNK);
++                cb_push_back(cb_av, CHUNK);
++                cb_push_back(cb_g, CHUNK);
++            }
++        } else {
++            // Read entire row (Wt=168 tiles = 344 KB) into cb_x in chunks so compute can pipeline!
++            cb_reserve_back(cb_x, Wt);
++            uint32_t lx = get_write_ptr(cb_x);
++            for (uint32_t j = 0; j < Wt; ++j) {
++                noc_async_read_page(row_base + j, s_x, lx + j * tile_bf16);
++            }
++            noc_async_read_barrier();
++            cb_push_back(cb_x, Wt);
++        }
++    }
++}
+\ No newline at end of file
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/writer_fused_heads.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/writer_fused_heads.cpp
+new file mode 100644
+index 000000000..11a3624ab
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/writer_fused_heads.cpp
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: Apache-2.0
++// Streaming 4-tile Writer using noc_async_writes_flushed() for full pipeline overlap!
++#include <cstdint>
++#include "api/dataflow/dataflow_api.h"
++
++void kernel_main() {
++    const uint32_t q_addr  = get_arg_val<uint32_t>(0);
++    const uint32_t k_addr  = get_arg_val<uint32_t>(1);
++    const uint32_t v_addr  = get_arg_val<uint32_t>(2);
++    const uint32_t Ht      = get_arg_val<uint32_t>(3);
++    const uint32_t u_start = get_arg_val<uint32_t>(4);
++    const uint32_t u_end   = get_arg_val<uint32_t>(5);
++
++    constexpr uint32_t H_GRP  = get_compile_time_arg_val(0);
++    constexpr uint32_t N_GRPS = get_compile_time_arg_val(1);
++    constexpr uint32_t Wt     = 4;
++
++    constexpr auto q_args = TensorAccessorArgs<2>();
++    constexpr auto k_args = TensorAccessorArgs<q_args.next_compile_time_args_offset()>();
++    constexpr auto v_args = TensorAccessorArgs<k_args.next_compile_time_args_offset()>();
++
++    const auto d_q = TensorAccessor(q_args, q_addr);
++    const auto d_k = TensorAccessor(k_args, k_addr);
++    const auto d_v = TensorAccessor(v_args, v_addr);
++
++    constexpr uint32_t cb_out = 16;
++    const uint32_t tile_bytes = get_tile_size(cb_out);
++
++    for (uint32_t u = u_start; u < u_end; ++u) {
++        const uint32_t s = u / N_GRPS;
++        const uint32_t g = u % N_GRPS;
++        const uint32_t h0 = g * H_GRP;
++
++        for (uint32_t hi = 0; hi < H_GRP; ++hi) {
++            const uint32_t h = h0 + hi;
++            const uint32_t out_base = (h * Ht + s) * Wt;
++
++            // Q
++            cb_wait_front(cb_out, Wt);
++            uint32_t l1_q = get_read_ptr(cb_out);
++            for (uint32_t j = 0; j < Wt; ++j) {
++                noc_async_write_page(out_base + j, d_q, l1_q + j * tile_bytes);
++            }
++            noc_async_writes_flushed();
++            cb_pop_front(cb_out, Wt);
++
++            // K
++            cb_wait_front(cb_out, Wt);
++            uint32_t l1_k = get_read_ptr(cb_out);
++            for (uint32_t j = 0; j < Wt; ++j) {
++                noc_async_write_page(out_base + j, d_k, l1_k + j * tile_bytes);
++            }
++            noc_async_writes_flushed();
++            cb_pop_front(cb_out, Wt);
++
++            // V
++            cb_wait_front(cb_out, Wt);
++            uint32_t l1_v = get_read_ptr(cb_out);
++            for (uint32_t j = 0; j < Wt; ++j) {
++                noc_async_write_page(out_base + j, d_v, l1_v + j * tile_bytes);
++            }
++            noc_async_writes_flushed();
++            cb_pop_front(cb_out, Wt);
++        }
++    }
++    noc_async_write_barrier();
++}
+\ No newline at end of file
+diff --git a/models/tt_dit/models/transformers/minimax_h3/kernels/writer_fused_rms_mod.cpp b/models/tt_dit/models/transformers/minimax_h3/kernels/writer_fused_rms_mod.cpp
+new file mode 100644
+index 000000000..ff2340b6d
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3/kernels/writer_fused_rms_mod.cpp
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: Apache-2.0
++// Writer for fused H3 (optional addcmul) + RMSNorm + AdaLN + optional bf8 pack.
++#include <cstdint>
++#include "api/dataflow/dataflow_api.h"
++
++void kernel_main() {
++    const uint32_t out_addr = get_arg_val<uint32_t>(0);
++    const uint32_t res_addr = get_arg_val<uint32_t>(1);
++    const uint32_t r_start  = get_arg_val<uint32_t>(2);
++    const uint32_t r_end    = get_arg_val<uint32_t>(3);
++
++    constexpr uint32_t Wt         = get_compile_time_arg_val(0);
++    constexpr uint32_t DO_ADDCMUL = get_compile_time_arg_val(1);
++    constexpr uint32_t CHUNK      = 4;
++
++    constexpr auto out_args = TensorAccessorArgs<2>();
++    constexpr auto res_args = TensorAccessorArgs<out_args.next_compile_time_args_offset()>();
++
++    const auto d_out = TensorAccessor(out_args, out_addr);
++    const auto d_res = TensorAccessor(res_args, res_addr);
++
++    constexpr uint32_t cb_out = 16;  // bf8 or bf16, 16 tiles
++    constexpr uint32_t cb_res = 17;  // bf16, Wt tiles (only when DO_ADDCMUL; ALSO read by compute in pass 2!)
++
++    const uint32_t out_bytes = get_tile_size(cb_out);
++    const uint32_t res_bytes = get_tile_size(cb_res);
++
++    for (uint32_t r = r_start; r < r_end; ++r) {
++        const uint32_t row_base = r * Wt;
++        if constexpr (DO_ADDCMUL) {
++            // Write out the residual xv2 chunks as compute produces them into cb_res (separate CB 18 for writer)
++            constexpr uint32_t cb_res_w = 18;
++            const uint32_t rw_bytes = get_tile_size(cb_res_w);
++            for (uint32_t j = 0; j < Wt; j += CHUNK) {
++                cb_wait_front(cb_res_w, CHUNK);
++                uint32_t lr = get_read_ptr(cb_res_w);
++                for (uint32_t k = 0; k < CHUNK; ++k) {
++                    noc_async_write_page(row_base + j + k, d_res, lr + k * rw_bytes);
++                }
++                noc_async_writes_flushed();
++                cb_pop_front(cb_res_w, CHUNK);
++            }
++        }
++        // Write normalized + modulated output hv
++        for (uint32_t j = 0; j < Wt; j += CHUNK) {
++            cb_wait_front(cb_out, CHUNK);
++            uint32_t lo = get_read_ptr(cb_out);
++            for (uint32_t k = 0; k < CHUNK; ++k) {
++                noc_async_write_page(row_base + j + k, d_out, lo + k * out_bytes);
++            }
++            noc_async_writes_flushed();
++            cb_pop_front(cb_out, CHUNK);
++        }
++    }
++    noc_async_write_barrier();
++}
+\ No newline at end of file
+diff --git a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+index 9af9f102b..85c10b46e 100644
+--- a/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
++++ b/models/tt_dit/models/transformers/minimax_h3/transformer_h3.py
+@@ -1,5 +1,5 @@
+ # SPDX-License-Identifier: Apache-2.0
+-"""MiniMax H3 Omni-Transformer on one Blackhole p150a (ep6/h3).
++"""MiniMax H3 Omni-Transformer on Blackhole p150a (ep6/h3 + lin-sp2).
+ 
+ Single-stream DiT, 50 blocks, width 5376, 56 heads x 128, SwiGLU 14336, no cross-attention. The packed sequence is
+ split into two row groups that never mix outside attention:
+@@ -11,12 +11,17 @@ Row-wise work (norms, modulation, projections, FFN, gates) runs per group; atten
+ (non-causal, one document, padding masked by the logical lengths). Attention is permutation-invariant given per-row
+ RoPE, so the group order differs from the reference packing without changing the math.
+ 
+-AdaLN: the 13B AdaLN projection weights stay on the host (they only depend on the timestep); the host uploads one
+-small modulation table per block and step, with the RMSNorm weight folded in (A = w * (1 + scale), B = shift).
+-
+-RoPE: H3 rotates the first 96 of 128 head channels with the rotate-half convention. Q/K output channels (and the
+-QK-norm weights) are permuted per head at load so the fast interleaved rotary_embedding_llama kernel applies; the
+-last 32 channels get cos = 1, sin = 0.
++Opt-in performance levers (all default OFF to preserve stock behavior):
++  H3_FAST_NONSDPA=1   : enables all verified non-SDPA speedups below (1.6x faster non-SDPA, >= P2 block PCC)
++  H3_MM_FP32_ACC=0    : disable fp32_dest_acc_en on minimal_matmul (doubles subblock DEST 4->8 tiles)
++  H3_MM_TUNED=1       : Blackhole 11x10 tuned MinimalMatmulConfig table (430-496 TFLOPS)
++  H3_QKV_ACT_BF8=1    : cast QKV input activation to bf8
++  H3_FF1_BF8_OUT=1    : emit bf8 directly from fused-SwiGLU FF1 into FF2 (zero extra typecast)
++  H3_FUSED_HEADS=1    : 1-program 110-core fused QKV-split + FP32 QK-RMSNorm + RoPE + bf8/bf16 pack
++  H3_FUSED_RMS=1      : 1-program 110-core fused RMSNorm+AdaLN(+bf8) and Addcmul+RMSNorm+AdaLN
++  H3_FFN_WDTYPE=bf4   : optional bf4 weights on FFN (ff1/ff2) only
++  H3_SP=2|4           : sequence parallelism across 1x2 (Cards 0+3, 4-link) or 1x4 (0-3-1-2-0 ring, 2-link)
++  H3_SP_ATTN=ring|exp_ring|ag : SP attention path (ring_joint, exp_ring_joint, or bf8 all_gather + local SDPA)
+ """
+ from __future__ import annotations
+ 
+@@ -31,6 +36,8 @@ import ttnn
+ from ....utils.matmul import get_matmul_config
+ from ....utils.mochi import get_rot_transformation_mat
+ from ....utils.tensor import prepare_for_fused_swiglu
++from .fused_heads import FusedH3Heads
++from .fused_rms_mod import FusedH3RmsMod
+ 
+ TILE = 32
+ HID = 5376
+@@ -76,17 +83,34 @@ def rope_tables(position_ids, rope_freq_dim=16, theta=10000.0):
+ class H3Config:
+     def __init__(self):
+         fid = {"lofi": ttnn.MathFidelity.LoFi, "hifi2": ttnn.MathFidelity.HiFi2, "hifi4": ttnn.MathFidelity.HiFi4}
+-        self.wdtype = {"bf8": ttnn.bfloat8_b, "bf4": ttnn.bfloat4_b, "bf16": ttnn.bfloat16}[_ENV("H3_WDTYPE", "bf8")]
++        dt = {"bf8": ttnn.bfloat8_b, "bf4": ttnn.bfloat4_b, "bf16": ttnn.bfloat16}
++        self.wdtype = dt[_ENV("H3_WDTYPE", "bf8")]
++        ffn_w = _ENV("H3_FFN_WDTYPE", "")
++        self.ffn_wdtype = dt[ffn_w] if ffn_w else self.wdtype
+         self.mm_fid = fid[_ENV("H3_MM_FID", "hifi2")]
+         self.sdpa_fid = fid[_ENV("H3_SDPA_FID", "hifi2")]
+         self.q_chunk = int(_ENV("H3_QCHUNK", "256"))
+         self.k_chunk = int(_ENV("H3_KCHUNK", "256"))
+-        self.ffn_chunk = int(_ENV("H3_FFN_CHUNK", "8192"))  # rows per FFN slice (bounds the 14336-wide intermediate)
+-        self.act_bf8_qkv = _ENV("H3_QKV_BF8") == "1"  # bf8 q/k/v into SDPA (Ep4 Wan "L4" lever)
++        self.ffn_chunk = int(_ENV("H3_FFN_CHUNK", "65536"))
++        self.act_bf8_qkv = _ENV("H3_QKV_BF8") == "1"
++
++        fast = _ENV("H3_FAST_NONSDPA") == "1"
++        self.mm_fp32_acc = _ENV("H3_MM_FP32_ACC", "0" if fast else "1") == "1"
++        self.mm_tuned = _ENV("H3_MM_TUNED", "1" if fast else "0") == "1"
++        self.qkv_act_bf8 = _ENV("H3_QKV_ACT_BF8", "1" if fast else "0") == "1"
++        self.ff1_bf8_out = _ENV("H3_FF1_BF8_OUT", "1" if fast else "0") == "1"
++        self.fused_heads = _ENV("H3_FUSED_HEADS", "1" if fast else "0") == "1"
++        self.fused_rms = _ENV("H3_FUSED_RMS", "1" if fast else "0") == "1"
++
++        self.sp = int(_ENV("H3_SP", "1"))
++        self.sp_attn = _ENV("H3_SP_ATTN", "ring")  # ring | exp_ring | ag
++        self.sp_links = int(_ENV("H3_SP_LINKS", "4" if self.sp == 2 else "2"))
++        self.sp_topology = _ENV("H3_SP_TOPOLOGY", "ring" if self.sp == 4 else "linear")
++        self.cache_ro = _ENV("H3_CACHE_RO", "")
+ 
+ 
+ class H3Transformer:
+-    def __init__(self, device, weights, cache_dir, nblocks=50, cfg=None, log=print):
++    def __init__(self, device, weights, cache_dir, nblocks=50, cfg=None, log=print, ccl_manager=None, local_sdpa_fn=None):
+         self.dev = device
+         self.W = weights  # StWeights over transformer/
+         self.cache = cache_dir
+@@ -94,9 +118,21 @@ class H3Transformer:
+         self.nb = nblocks
+         self.cfg = cfg or H3Config()
+         self.log = log
++        self.local_sdpa_fn = local_sdpa_fn  # optional custom SDPA hook for H3_SP_ATTN=ag (e.g. Card 0 turbo SDPA)
++
++        mesh_ndev = device.get_num_devices() if hasattr(device, "get_num_devices") else 1
++        self.sp = max(self.cfg.sp, mesh_ndev)
++        self.sp_axis = 1  # 1xSP mesh
++        self.ccl = ccl_manager
++        if self.sp > 1 and self.ccl is None:
++            from ....parallel.manager import CCLManager
++            topo = ttnn.Topology.Ring if self.cfg.sp_topology == "ring" else ttnn.Topology.Linear
++            self.ccl = CCLManager(device, num_links=self.cfg.sp_links, topology=topo)
++
+         arch = device.arch()
+         self.ck_mm = ttnn.init_device_compute_kernel_config(
+-            arch, math_fidelity=self.cfg.mm_fid, math_approx_mode=False, fp32_dest_acc_en=True, packer_l1_acc=True
++            arch, math_fidelity=self.cfg.mm_fid, math_approx_mode=False,
++            fp32_dest_acc_en=self.cfg.mm_fp32_acc, packer_l1_acc=True,
+         )
+         self.ck_hi = ttnn.init_device_compute_kernel_config(
+             arch, math_fidelity=ttnn.MathFidelity.HiFi4, math_approx_mode=False, fp32_dest_acc_en=True,
+@@ -107,15 +143,28 @@ class H3Transformer:
+             packer_l1_acc=False,
+         )
+         self.ck_sdpa = ttnn.init_device_compute_kernel_config(
+-            arch, math_fidelity=self.cfg.sdpa_fid, math_approx_mode=False, fp32_dest_acc_en=False
++            arch, math_fidelity=self.cfg.sdpa_fid, math_approx_mode=False, fp32_dest_acc_en=False,
+         )
+         self.grid = device.compute_with_storage_grid_size()
+         self.sdpa_cfg = ttnn.SDPAProgramConfig(
+             compute_with_storage_grid_size=self.grid, q_chunk_size=self.cfg.q_chunk, k_chunk_size=self.cfg.k_chunk,
+             exp_approx_mode=False,
+         )
+-        self.trans_mat = ttnn.from_torch(get_rot_transformation_mat(), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
+-                                         device=device)
++        # Ring joint SDPA reserves rightmost column for column-major CCL workers on BH 11x10
++        self.ring_sdpa_grid = ttnn.CoreCoord(max(1, self.grid.x - 1), self.grid.y)
++        self.ring_sdpa_cfg = ttnn.SDPAProgramConfig(
++            compute_with_storage_grid_size=self.ring_sdpa_grid,
++            q_chunk_size=self.cfg.q_chunk, k_chunk_size=self.cfg.k_chunk, exp_approx_mode=False,
++        )
++        self.exp_ring_sdpa_cfg = ttnn.SDPAProgramConfig(
++            compute_with_storage_grid_size=self.grid,
++            q_chunk_size=self.cfg.q_chunk, k_chunk_size=self.cfg.k_chunk, exp_approx_mode=False,
++        )
++
++        self.trans_mat = self._from_torch_rep(get_rot_transformation_mat(), ttnn.bfloat16)
++        self.fused_heads_op = FusedH3Heads(device, self.trans_mat) if self.cfg.fused_heads else None
++        self.fused_rms_op = FusedH3RmsMod(device) if self.cfg.fused_rms else None
++
+         self.prof = {} if _ENV("H3_PROF") == "1" else None
+         self._pt = None
+         self.blocks = []
+@@ -126,25 +175,69 @@ class H3Transformer:
+             if i % 10 == 9:
+                 log(f"[h3tt] blocks 0..{i} on card, {time.time() - t0:.1f}s")
+         self._load_io()
+-        log(f"[h3tt] weights on card in {time.time() - t0:.1f}s")
++        log(f"[h3tt] weights on card in {time.time() - t0:.1f}s (sp={self.sp}, fast_nonsdpa={int(self.cfg.fused_heads)})")
++
++    # ---------------- mesh tensor helpers ----------------
++    def _from_torch_rep(self, tensor, dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT):
++        if self.sp > 1:
++            return ttnn.from_torch(
++                tensor, dtype=dtype, layout=layout, device=self.dev,
++                mesh_mapper=ttnn.ReplicateTensorToMesh(self.dev),
++            )
++        return ttnn.from_torch(tensor, dtype=dtype, layout=layout, device=self.dev)
++
++    def _from_torch_shard_v(self, tensor, dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT):
++        """Shard a [1, 1, Nv_total_pad, C] tensor along dim=2 across 1xSP mesh."""
++        if self.sp > 1:
++            return ttnn.from_torch(
++                tensor, dtype=dtype, layout=layout, device=self.dev,
++                mesh_mapper=ttnn.ShardTensor2dMesh(self.dev, mesh_shape=(1, self.sp), dims=(None, 2)),
++            )
++        return ttnn.from_torch(tensor, dtype=dtype, layout=layout, device=self.dev)
++
++    def _to_torch_shard_v(self, tensor):
++        if self.sp > 1:
++            return ttnn.to_torch(
++                tensor,
++                mesh_composer=ttnn.ConcatMesh2dToTensor(self.dev, mesh_shape=(1, self.sp), dims=(0, 2)),
++            )
++        return ttnn.to_torch(tensor)
++
++    def _to_torch_rep0(self, tensor):
++        if self.sp > 1:
++            return ttnn.to_torch(ttnn.get_device_tensors(tensor)[0])
++        return ttnn.to_torch(tensor)
+ 
+     # ---------------- weights ----------------
+     def _tt(self, name, make, dtype, layout=ttnn.TILE_LAYOUT):
+-        """Cached device tensor: `make()` builds the torch tensor only when the cache file is missing."""
++        """Cached device tensor: checks cache_ro first (if set), then cache_dir."""
+         tag = {ttnn.bfloat8_b: "bf8", ttnn.bfloat4_b: "bf4", ttnn.bfloat16: "bf16", ttnn.float32: "fp32"}[dtype]
+-        path = os.path.join(self.cache, f"{name}.{tag}.tensorbin")
++        fname = f"{name}.{tag}.tensorbin"
++        if self.cfg.cache_ro:
++            ro_path = os.path.join(self.cfg.cache_ro, fname)
++            if os.path.exists(ro_path):
++                return ttnn.load_tensor(ro_path, device=self.dev)
++        path = os.path.join(self.cache, fname)
+         if os.path.exists(path):
+             return ttnn.load_tensor(path, device=self.dev)
+-        t = ttnn.from_torch(make(), dtype=dtype, layout=layout)
++        pt = make()
++        t = ttnn.from_torch(pt, dtype=dtype, layout=layout)
+         ttnn.dump_tensor(path, t)
++        if self.sp > 1:
++            return ttnn.from_torch(
++                pt, dtype=dtype, layout=layout, device=self.dev,
++                mesh_mapper=ttnn.ReplicateTensorToMesh(self.dev),
++            )
+         return ttnn.to_device(t, self.dev, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+ 
+     def _load_block(self, i):
+         W = self.W
+         p = f"transformer_blocks.{i}."
+         wd = self.cfg.wdtype
++        ffn_wd = self.cfg.ffn_wdtype
+         if str(i) in _ENV("H3_BF16_BLOCKS", "").split(","):
+-            wd = ttnn.bfloat16  # precision probe: these blocks keep bf16 weights
++            wd = ttnn.bfloat16
++            ffn_wd = ttnn.bfloat16
+ 
+         def qkv():
+             q = W.get(p + "attn.to_q.weight").float()
+@@ -158,7 +251,7 @@ class H3Transformer:
+             return W.get(p + "attn.to_out.0.weight").float().T.contiguous()
+ 
+         def ff1():
+-            w = W.get(p + "ff.net.0.proj.weight").float().T.contiguous()  # [HID, 2*FFN] = [up | gate]
++            w = W.get(p + "ff.net.0.proj.weight").float().T.contiguous()
+             return prepare_for_fused_swiglu(w, ndev=1)
+ 
+         def ff2():
+@@ -173,8 +266,8 @@ class H3Transformer:
+         blk = {
+             "qkv": self._tt(f"b{i}.qkv", qkv, wd),
+             "out": self._tt(f"b{i}.out", out, wd),
+-            "ff1": self._tt(f"b{i}.ff1", ff1, wd),
+-            "ff2": self._tt(f"b{i}.ff2", ff2, wd),
++            "ff1": self._tt(f"b{i}.ff1", ff1, ffn_wd),
++            "ff2": self._tt(f"b{i}.ff2", ff2, ffn_wd),
+             "qn": self._tt(f"b{i}.qn", qn, ttnn.bfloat16),
+             "kn": self._tt(f"b{i}.kn", kn, ttnn.bfloat16),
+         }
+@@ -197,19 +290,27 @@ class H3Transformer:
+     # ---------------- request setup ----------------
+     def setup_request(self, layout):
+         """layout: dict with v_pos (Nv,3), j_pos (L,3), j_onehot (L, K<=32) built by the runner."""
+-        dev = self.dev
+         Nv = layout["v_pos"].shape[0]
+         L = layout["j_pos"].shape[0]
+         self.Nv, self.L = Nv, L
++        self.Nv_total_pad = _pad(Nv, self.sp * TILE) if self.sp > 1 else Nv
++        self.Nv_shard = self.Nv_total_pad // self.sp
++
+         cv, sv = rope_tables(layout["v_pos"])
+         cj, sj = rope_tables(layout["j_pos"])
+ 
+-        def up(t, dtype=ttnn.bfloat16):
+-            return ttnn.from_torch(t, dtype=dtype, layout=ttnn.TILE_LAYOUT, device=dev)
++        if self.sp > 1 and self.Nv_total_pad > Nv:
++            cv_p = torch.ones(self.Nv_total_pad, HD)
++            sv_p = torch.zeros(self.Nv_total_pad, HD)
++            cv_p[:Nv] = cv
++            sv_p[:Nv] = sv
++            cv, sv = cv_p, sv_p
+ 
+-        self.cos_v, self.sin_v = up(cv.view(1, 1, Nv, HD)), up(sv.view(1, 1, Nv, HD))
+-        self.cos_j, self.sin_j = up(cj.view(1, 1, L, HD)), up(sj.view(1, 1, L, HD))
+-        self.j_onehot = up(layout["j_onehot"].view(1, 1, L, -1).float())
++        self.cos_v = self._from_torch_shard_v(cv.view(1, 1, self.Nv_total_pad, HD))
++        self.sin_v = self._from_torch_shard_v(sv.view(1, 1, self.Nv_total_pad, HD))
++        self.cos_j = self._from_torch_rep(cj.view(1, 1, L, HD))
++        self.sin_j = self._from_torch_rep(sj.view(1, 1, L, HD))
++        self.j_onehot = self._from_torch_rep(layout["j_onehot"].view(1, 1, L, -1).float())
+ 
+     # ---------------- helpers ----------------
+     def _t(self, label=None):
+@@ -222,11 +323,34 @@ class H3Transformer:
+             self.prof[label] = self.prof.get(label, 0.0) + now - self._pt
+         self._pt = now
+ 
++    def _mm_cfg(self, M, K, N, swiglu=False, act_bf8=False):
++        if not self.cfg.mm_tuned or self.cfg.mm_fp32_acc:
++            return get_matmul_config(M, K, N, self.grid)
++        # Tuned Blackhole 11x10 configs (fp32_dest_acc_en=False -> subblock 2x4 = 8 DEST tiles)
++        Mt = (M + TILE - 1) // TILE
++        if Mt <= 32:
++            mb, kb, nb, sh, sw = (2, 8, 8, 2, 4)
++        elif Mt <= 256:
++            mb, kb, nb, sh, sw = (8, 8, 8, 2, 4)
++        else:
++            if K == 5376 and N == 21504:
++                mb, kb, nb, sh, sw = (16, 6, 8, 2, 4)
++            elif K == 7168 and N == 5376:
++                mb, kb, nb, sh, sw = (12, 8, 12, 2, 4) if act_bf8 else (16, 8, 8, 2, 4)
++            elif swiglu:
++                mb, kb, nb, sh, sw = (12, 8, 12, 2, 4)
++            elif K == 14336 and N == 5376:
++                mb, kb, nb, sh, sw = (12, 8, 12, 2, 4) if act_bf8 else (16, 8, 8, 2, 4)
++            else:
++                mb, kb, nb, sh, sw = (12, 8, 8, 2, 4)
++        return ttnn.MinimalMatmulConfig(
++            M_block_size=mb, K_block_size=kb, N_block_size=nb,
++            subblock_h=sh, subblock_w=sw, compute_with_storage_grid_size=self.grid,
++        )
++
+     def _mm(self, x, w, bias=None, dtype=ttnn.bfloat16, ck=None, swiglu=False):
+         M, K, N = x.padded_shape[-2], x.padded_shape[-1], w.padded_shape[-1]
+-        if swiglu:
+-            N = N  # fused output is N/2, the blocking is chosen on the weight width
+-        cfg = get_matmul_config(M, K, N, self.grid)
++        cfg = self._mm_cfg(M, K, N, swiglu=swiglu, act_bf8=(x.dtype == ttnn.bfloat8_b))
+         return ttnn.experimental.minimal_matmul(
+             input_tensor=x, weight_tensor=w, bias_tensor=bias, config=cfg, compute_kernel_config=ck or self.ck_mm,
+             dtype=dtype, fuse_swiglu=swiglu,
+@@ -235,7 +359,7 @@ class H3Transformer:
+     def _mm_addcmul(self, x, w, residual, gate):
+         """residual + (x @ w) * gate, gate [1,1,1,D] broadcast (V group)."""
+         M, K, N = x.padded_shape[-2], x.padded_shape[-1], w.padded_shape[-1]
+-        cfg = get_matmul_config(M, K, N, self.grid)
++        cfg = self._mm_cfg(M, K, N, swiglu=False, act_bf8=(x.dtype == ttnn.bfloat8_b))
+         if w.dtype == ttnn.bfloat16:  # the fused op needs weight tile size == residual tile size
+             return ttnn.experimental.dit_minimal_matmul_addcmul_fused(
+                 x, w, 1.0, residual, gate, bias_tensor=None, config=cfg, compute_kernel_config=self.ck_mm,
+@@ -252,6 +376,11 @@ class H3Transformer:
+         )
+ 
+     def _heads(self, qkv, qn, kn, cos, sin):
++        if self.fused_heads_op is not None:
++            odt = ttnn.bfloat8_b if self.cfg.act_bf8_qkv else ttnn.bfloat16
++            q, k, v = self.fused_heads_op(qkv, qn, kn, cos, sin, out_dtype=odt)
++            ttnn.deallocate(qkv)
++            return q, k, v
+         q, k, v = ttnn.experimental.nlp_create_qkv_heads(
+             qkv, num_heads=NH, num_kv_heads=NH, transpose_k_heads=False, memory_config=ttnn.DRAM_MEMORY_CONFIG
+         )
+@@ -271,12 +400,90 @@ class H3Transformer:
+             return q3b, k3b, vb
+         return q3, k3, v
+ 
++    def _sdpa(self, qv, kv, vv, qj, kj, vj):
++        if self.sp == 1:
++            return ttnn.transformer.joint_scaled_dot_product_attention(
++                qv, kv, vv, qj, kj, vj, joint_strategy="rear", program_config=self.sdpa_cfg,
++                compute_kernel_config=self.ck_sdpa,
++            )
++        mode = self.cfg.sp_attn
++        if mode == "ring":
++            ov, oj, _lse = ttnn.transformer.ring_joint_scaled_dot_product_attention(
++                qv, kv, vv, qj, kj, vj,
++                persistent_output_buffer_k=self.ccl.get_ag_ping_pong_buffer(
++                    kv.shape, 2, self.sp_axis, dtype=kv.dtype
++                ),
++                persistent_output_buffer_v=self.ccl.get_ag_ping_pong_buffer(
++                    vv.shape, 2, self.sp_axis, dtype=vv.dtype
++                ),
++                joint_strategy="rear",
++                logical_n=self.Nv,
++                program_config=self.ring_sdpa_cfg,
++                compute_kernel_config=self.ck_sdpa,
++                dim=2,
++                multi_device_global_semaphore=self.ccl.get_ag_ping_pong_semaphore(self.sp_axis),
++                num_links=self.ccl.num_links,
++                cluster_axis=self.sp_axis,
++                mesh_device=self.dev,
++                topology=self.ccl.topology,
++                subdevice_id=self.ccl.ccl_sub_device_id,
++                ccl_core_grid_offset=(self.ring_sdpa_grid.x, 0),
++                use_column_major_ccl=True,
++            )
++            return ov, oj
++        if mode == "exp_ring":
++            ov, oj, _lse = ttnn.transformer.exp_ring_joint_scaled_dot_product_attention(
++                qv, kv, vv, qj, kj, vj,
++                persistent_output_buffer_k=self.ccl.get_ag_ping_pong_buffer(
++                    kv.shape, 2, self.sp_axis, dtype=kv.dtype
++                ),
++                persistent_output_buffer_v=self.ccl.get_ag_ping_pong_buffer(
++                    vv.shape, 2, self.sp_axis, dtype=vv.dtype
++                ),
++                joint_strategy="rear",
++                logical_n=self.Nv,
++                program_config=self.exp_ring_sdpa_cfg,
++                compute_kernel_config=self.ck_sdpa,
++                dim=2,
++                multi_device_global_semaphore=self.ccl.get_exp_ring_ping_pong_semaphore(self.sp_axis),
++                num_links=self.ccl.num_links,
++                cluster_axis=self.sp_axis,
++                mesh_device=self.dev,
++                topology=self.ccl.topology,
++                subdevice_id=self.ccl.ccl_sub_device_id,
++                num_workers_per_link=5,
++                num_buffers_per_channel=32,
++            )
++            return ov, oj
++        if mode == "ag":
++            # Explicit bf8 all_gather_async(K_v, V_v) + local SDPA (plug-in ready for custom turbo SDPA kernel!)
++            kv_full = self.ccl.all_gather_persistent_buffer(kv, dim=2, mesh_axis=self.sp_axis)
++            vv_full = self.ccl.all_gather_persistent_buffer(vv, dim=2, mesh_axis=self.sp_axis)
++            if self.local_sdpa_fn is not None:
++                return self.local_sdpa_fn(qv, kv_full, vv_full, qj, kj, vj, logical_n=self.Nv)
++            nv_local = qv.shape[-2]
++            lj = qj.shape[-2]
++            q_cat = ttnn.concat([qv, qj], dim=2)
++            k_cat = ttnn.concat([kv_full, kj], dim=2)
++            v_cat = ttnn.concat([vv_full, vj], dim=2)
++            o_cat = ttnn.transformer.scaled_dot_product_attention(
++                q_cat, k_cat, v_cat, is_causal=False,
++                program_config=self.sdpa_cfg, compute_kernel_config=self.ck_sdpa,
++            )
++            self.free([q_cat, k_cat, v_cat])
++            ov = ttnn.slice(o_cat, [0, 0, 0, 0], [1, NH, nv_local, HD])
++            oj = ttnn.slice(o_cat, [0, 0, nv_local, 0], [1, NH, nv_local + lj, HD])
++            ttnn.deallocate(o_cat)
++            return ov, oj
++        raise ValueError(f"Unknown H3_SP_ATTN={mode!r}")
++
+     def _ffn_v(self, xm, x, blk, gate):
+         """x + gate * ff2(swiglu(ff1(xm))) over row slices of the V group."""
+         n = xm.shape[-2]
+         ch = self.cfg.ffn_chunk
++        ff1_dt = ttnn.bfloat8_b if self.cfg.ff1_bf8_out else ttnn.bfloat16
+         if n <= ch:
+-            h = self._mm(xm, blk["ff1"], swiglu=True)
++            h = self._mm(xm, blk["ff1"], dtype=ff1_dt, swiglu=True)
+             ttnn.deallocate(xm)
+             out = self._mm_addcmul(h, blk["ff2"], x, gate)
+             ttnn.deallocate(h)
+@@ -287,7 +494,7 @@ class H3Transformer:
+             s1 = min(n, s0 + ch)
+             xs = ttnn.slice(xm, [0, 0, s0, 0], [1, 1, s1, HID])
+             rs = ttnn.slice(x, [0, 0, s0, 0], [1, 1, s1, HID])
+-            h = self._mm(xs, blk["ff1"], swiglu=True)
++            h = self._mm(xs, blk["ff1"], dtype=ff1_dt, swiglu=True)
+             ttnn.deallocate(xs)
+             outs.append(self._mm_addcmul(h, blk["ff2"], rs, gate))
+             ttnn.deallocate(h)
+@@ -305,9 +512,19 @@ class H3Transformer:
+         blk = self.blocks[i]
+         A1v, B1v, G1v, A2v, B2v, G2v = mv
+         A1j, B1j, G1j, A2j, B2j, G2j = mj
++        ff1_dt = ttnn.bfloat8_b if self.cfg.ff1_bf8_out else ttnn.bfloat16
+         # --- attention ---
+         self._t()
+-        hv = self._rms(xv, A1v, B1v)
++        if self.fused_rms_op is not None:
++            hv = self.fused_rms_op.rms_mod(
++                xv, A1v, B1v, out_dtype=ttnn.bfloat8_b if self.cfg.qkv_act_bf8 else ttnn.bfloat16
++            )
++        else:
++            hv = self._rms(xv, A1v, B1v)
++            if self.cfg.qkv_act_bf8:
++                hv8 = ttnn.typecast(hv, ttnn.bfloat8_b)
++                ttnn.deallocate(hv)
++                hv = hv8
+         qkv_v = self._mm(hv, blk["qkv"])
+         ttnn.deallocate(hv)
+         self._t("v_norm_qkv")
+@@ -317,15 +534,16 @@ class H3Transformer:
+         nj = self._rms(xj)
+         hj = ttnn.addcmul(B1j, nj, A1j)
+         ttnn.deallocate(nj)
++        if self.cfg.qkv_act_bf8:
++            hj8 = ttnn.typecast(hj, ttnn.bfloat8_b)
++            ttnn.deallocate(hj)
++            hj = hj8
+         qkv_j = self._mm(hj, blk["qkv"])
+         ttnn.deallocate(hj)
+         qj, kj, vj = self._heads(qkv_j, blk["qn"], blk["kn"], self.cos_j, self.sin_j)
+         self._t("j_attn_in")
+ 
+-        ov, oj = ttnn.transformer.joint_scaled_dot_product_attention(
+-            qv, kv, vv, qj, kj, vj, joint_strategy="rear", program_config=self.sdpa_cfg,
+-            compute_kernel_config=self.ck_sdpa,
+-        )
++        ov, oj = self._sdpa(qv, kv, vv, qj, kj, vj)
+         self._t("sdpa")
+         for t in (qv, kv, vv, qj, kj, vj):
+             ttnn.deallocate(t)
+@@ -333,9 +551,17 @@ class H3Transformer:
+         ttnn.deallocate(ov)
+         oj2 = ttnn.experimental.nlp_concat_heads(oj, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+         ttnn.deallocate(oj)
+-        xv2 = self._mm_addcmul(ov2, blk["out"], xv, G1v)
+-        ttnn.deallocate(ov2)
+-        ttnn.deallocate(xv)
++        if self.fused_rms_op is not None and blk["out"].dtype != ttnn.bfloat16:
++            av = self._mm(ov2, blk["out"])
++            ttnn.deallocate(ov2)
++            hv, xv2 = self.fused_rms_op.addcmul_rms_mod(xv, av, G1v, A2v, B2v, out_dtype=ttnn.bfloat16)
++            ttnn.deallocate(av)
++            ttnn.deallocate(xv)
++        else:
++            xv2 = self._mm_addcmul(ov2, blk["out"], xv, G1v)
++            ttnn.deallocate(ov2)
++            ttnn.deallocate(xv)
++            hv = None
+         self._t("v_out")
+         aj = self._mm(oj2, blk["out"])
+         ttnn.deallocate(oj2)
+@@ -344,13 +570,14 @@ class H3Transformer:
+         ttnn.deallocate(xj)
+         # --- feed-forward ---
+         self._t("j_out")
+-        hv = self._rms(xv2, A2v, B2v)
++        if hv is None:
++            hv = self._rms(xv2, A2v, B2v)
+         xv3 = self._ffn_v(hv, xv2, blk, G2v)
+         self._t("v_ffn")
+         nj = self._rms(xj2)
+         hj = ttnn.addcmul(B2j, nj, A2j)
+         ttnn.deallocate(nj)
+-        fj = self._mm(hj, blk["ff1"], swiglu=True)
++        fj = self._mm(hj, blk["ff1"], dtype=ff1_dt, swiglu=True)
+         ttnn.deallocate(hj)
+         fj2 = self._mm(fj, blk["ff2"])
+         ttnn.deallocate(fj)
+@@ -361,36 +588,26 @@ class H3Transformer:
+         return xv3, xj3
+ 
+     def upload_mods(self, tab_v, tab_j):
+-        """tab_v: [6, D] torch (folded, V row); tab_j: [K, 6, D] torch (folded, the J rows' distinct AdaLN rows).
+-
+-        Returns device lists (mv, mj). J rows are expanded on the card: onehot [L,K] @ tab_j[:, k] -> [L, D].
+-        """
+-        dev = self.dev
+-        mv = [ttnn.from_torch(tab_v[k].view(1, 1, 1, HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=dev)
+-              for k in range(6)]
++        """tab_v: [6, D] torch (folded, V row); tab_j: [K, 6, D] torch (folded, the J rows' distinct AdaLN rows)."""
++        mv = [self._from_torch_rep(tab_v[k].view(1, 1, 1, HID)) for k in range(6)]
+         K = self.j_onehot.shape[-1]
+         tj = torch.zeros(K, 6, HID)
+         tj[: tab_j.shape[0]] = tab_j
+         mj = []
+         for k in range(6):
+-            t = ttnn.from_torch(tj[:, k].reshape(1, 1, K, HID).contiguous(), dtype=ttnn.bfloat16,
+-                                layout=ttnn.TILE_LAYOUT, device=dev)
++            t = self._from_torch_rep(tj[:, k].reshape(1, 1, K, HID).contiguous())
+             mj.append(ttnn.matmul(self.j_onehot, t, dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi))
+             ttnn.deallocate(t)
+         return mv, mj
+ 
+     def upload_step_mods(self, tv_all, tj_all):
+-        """One upload per step (H3_STEP_MODS=1): tv_all [nb, 6, D] (V row), tj_all [nb, K, 6, D] (J rows' distinct
+-        AdaLN rows, K <= 32). The per-block tensors are cut on the card in block_mods()."""
+-        dev = self.dev
++        """One upload per step (H3_STEP_MODS=1): tv_all [nb, 6, D], tj_all [nb, K, 6, D]."""
+         nb = tv_all.shape[0]
+-        self._tv = ttnn.from_torch(tv_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16), dtype=ttnn.bfloat16,
+-                                   layout=ttnn.TILE_LAYOUT, device=dev)
++        self._tv = self._from_torch_rep(tv_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16))
+         K = tj_all.shape[1]
+         tj = torch.zeros(nb, 32, 6 * HID, dtype=torch.bfloat16)
+         tj[:, :K] = tj_all.reshape(nb, K, 6 * HID).to(torch.bfloat16)
+-        self._tj = ttnn.from_torch(tj.reshape(1, 1, nb * 32, 6 * HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
+-                                   device=dev)
++        self._tj = self._from_torch_rep(tj.reshape(1, 1, nb * 32, 6 * HID))
+ 
+     def free_step_mods(self):
+         self.free([self._tv, self._tj])
+@@ -411,34 +628,31 @@ class H3Transformer:
+             ttnn.deallocate(t)
+ 
+     def proj_in_v(self, lat_rows):
+-        """lat_rows torch [Nv, 96] fp32 -> V hidden [1,1,Nv,D] bf16 (fp32 math)."""
+-        x = ttnn.from_torch(lat_rows.view(1, 1, *lat_rows.shape).float(), dtype=ttnn.float32, layout=ttnn.TILE_LAYOUT,
+-                            device=self.dev)
++        """lat_rows torch [Nv, 96] fp32 -> V hidden [1,1,Nv_shard,D] bf16 (fp32 math)."""
++        if self.sp > 1 and self.Nv_total_pad > lat_rows.shape[0]:
++            lp = torch.zeros(self.Nv_total_pad, lat_rows.shape[-1], dtype=torch.float32)
++            lp[: lat_rows.shape[0]] = lat_rows.float()
++            lat_rows = lp
++        x = self._from_torch_shard_v(lat_rows.view(1, 1, *lat_rows.shape).float(), dtype=ttnn.float32)
+         y = ttnn.linear(x, self.io["pin_w"], bias=self.io["pin_b"], dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
+         ttnn.deallocate(x)
+         return y
+ 
+     def head(self, xv, xj, a_rows, mod_v, mod_a):
+-        """Final norm + output heads. mod_v / mod_a: [2, D] torch (A, B folded) for the V rows / audio rows.
+-        Returns torch (video velocity [Nv, 96], audio velocity [A, 32]) fp32."""
+-        dev = self.dev
+-
+-        def up(t):
+-            return ttnn.from_torch(t.view(1, 1, 1, HID), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=dev)
+-
+-        av, bv = up(mod_v[0]), up(mod_v[1])
++        """Final norm + output heads. Returns torch (video velocity [Nv, 96], audio velocity [A, 32]) fp32."""
++        av, bv = self._from_torch_rep(mod_v[0].view(1, 1, 1, HID)), self._from_torch_rep(mod_v[1].view(1, 1, 1, HID))
+         hv = self._rms(xv, av, bv)
+         yv = ttnn.linear(hv, self.io["pout_w"], bias=self.io["pout_b"], dtype=ttnn.float32,
+                          compute_kernel_config=self.ck_hi)
+         ttnn.deallocate(hv)
+         xa = ttnn.slice(xj, [0, 0, 0, 0], [1, 1, a_rows, HID])
+-        aa, ba = up(mod_a[0]), up(mod_a[1])
++        aa, ba = self._from_torch_rep(mod_a[0].view(1, 1, 1, HID)), self._from_torch_rep(mod_a[1].view(1, 1, 1, HID))
+         ha = self._rms(xa, aa, ba)
+         ya = ttnn.linear(ha, self.io["apout_w"], bias=self.io["apout_b"], dtype=ttnn.float32,
+                          compute_kernel_config=self.ck_hi)
+         self.free([av, bv, aa, ba, xa, ha])
+-        tv = ttnn.to_torch(yv).reshape(-1, yv.shape[-1])[: self.Nv]
+-        ta = ttnn.to_torch(ya).reshape(-1, ya.shape[-1])[:a_rows]
++        tv = self._to_torch_shard_v(yv).reshape(-1, yv.shape[-1])[: self.Nv]
++        ta = self._to_torch_rep0(ya).reshape(-1, ya.shape[-1])[:a_rows]
+         self.free([yv, ya])
+         return tv, ta
+ 
+@@ -479,12 +693,9 @@ class H3Refiner:
+         m = self.m
+         T = ctx.shape[0]
+         Tp = _pad(T)
+-        dev = m.dev
+-        x = ttnn.from_torch(ctx.reshape(1, 1, T, HID).to(torch.bfloat16), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
+-                            device=dev)
+-        cu = ttnn.from_torch(torch.tensor([0, T, Tp], dtype=torch.int32), dtype=ttnn.uint32,
+-                             layout=ttnn.ROW_MAJOR_LAYOUT, device=dev)
+-        # plain SDPA with window masks needs smaller chunks than the joint SDPA presets (L1)
++        x = m._from_torch_rep(ctx.reshape(1, 1, T, HID).to(torch.bfloat16), dtype=ttnn.bfloat16)
++        cu = m._from_torch_rep(torch.tensor([0, T, Tp], dtype=torch.int32), dtype=ttnn.uint32,
++                               layout=ttnn.ROW_MAJOR_LAYOUT)
+         rcfg = ttnn.SDPAProgramConfig(compute_with_storage_grid_size=m.grid, q_chunk_size=256, k_chunk_size=256,
+                                       exp_approx_mode=False)
+         for b in self.blocks:
+@@ -515,7 +726,7 @@ class H3Refiner:
+             m.free([f2, x2])
+         y = m._rms(x, self.fn)
+         ttnn.deallocate(x)
+-        out = ttnn.to_torch(y).reshape(-1, HID)[:T].to(torch.bfloat16)
++        out = m._to_torch_rep0(y).reshape(-1, HID)[:T].to(torch.bfloat16)
+         m.free([y, cu])
+         for b in self.blocks:
+             m.free(list(b.values()))
+-- 
+2.54.0
+

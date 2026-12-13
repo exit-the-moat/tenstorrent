@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-10 19:39:50",
+  "model": "MiniMax-H3-Ref2VA-Turbo4-SP2",
+  "commit": "ep6/h3 @ b08ab2e35",
+  "clip": "c27_cut",
+  "seed": 1,
+  "height": 768,
+  "width": 1344,
+  "frames": 124,
+  "steps": 5,
+  "dit": "transformer_ref_turbo4",
+  "stack": "SP=2 + h3_fa_bf8 + Ref2VA J-sharding + parallel VAE fast",
+  "prompt": "Stylized oil-painted cinematic shot in rich dark navy, glowing teal water, and warm golden circuit traces. The honey-blonde woman in her fitted midnight-navy velvet jacket with golden circuit-trace lapels, fitted dark navy trousers and dark boots struts energetically forward down the glowing golden circuit-trace bridge over the teal moat, sweeping both arms wide in a joyful pop-rock concert dance step as her tousled honey-blonde hair bounces in warm golden stage backlight. Behind her on both sides, two massive dark stone barrier walls split apart and dissolve into swirling bursts of golden circuit sparks and teal mist. Smooth tracking push-in camera, fluid charismatic stage movement, one single continuous shot, no cuts, no text.",
+  "refs": [
+    "/mnt/nvme/h3/refs/mvep7/sing-close.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-front.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-back.png",
+    "/mnt/nvme/h3/refs/mvep7/sing-walls-fall.png"
+  ],
+  "seconds": {
+    "prep": 82,
+    "tables": 18,
+    "loop": 136,
+    "vae_mux": 62,
+    "total": 298
+  }
+}
