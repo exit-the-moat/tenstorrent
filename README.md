@@ -36,6 +36,8 @@ JSONs are included in `qwen4-35b-p150x1-4/results/`.
 | Live concurrent `B=8` / `B=16` (`bf4_bf8` Paged KV) | — | **974.8** / **1,577.5** tok/s (`12/12`) | 1,088.5 / 1,691.4 tok/s |
 | `Direct16c` DRAM saturation (`q4/megakernel`) | **501.2 GB/s** (`101%`) | **1.900 TB/s** aggregate | 1,792 GB/s spec |
 
+Video: https://youtu.be/hUXQGK12asw · Companion Music Video: https://youtu.be/x8D63BJBwSc
+
 ## Episode 5 in numbers: Qwen 3.8 27B and Inkling-2-Mini on 1, 2 and 4 Tenstorrent p150a
 
 Two models on more cards, 24-28 November 2026, each spread over the cards as one model (tensor parallel for Qwen,
