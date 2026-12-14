@@ -9,7 +9,6 @@
 #   - LM head: vocab split, both halves read
 # All-reduce = all-gather (fabric, direct links) + sum.
 import json, math, os, time
-import q4_presets as _q4p; _q4p.apply_defaults()
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
@@ -35,7 +34,8 @@ from flash_stage import GU_PAGES, DN_PAGES, PageCopy, EXPERT_BYTES
 # tensor caches store mesh coordinates: one cache per mesh shape
 ND = C_.ND                                             # cards (flash_cfg: FLASH_ND)
 CACHE_TP = Path(os.environ.get("FLASH_TTCACHE_TP", "/out/ttcache_tp_nd1" if ND == 1 else (
-    "/out/ttcache_tp" if os.environ.get("FLASH_MESH", "1,2") == "1,2" else "/out/ttcache_tp21")))
+    "/out/ttcache_tp4" if ND == 4 else (
+    "/out/ttcache_tp" if os.environ.get("FLASH_MESH", "1,2") == "1,2" else "/out/ttcache_tp21"))))
 SETR_RM = os.environ.get("FLASH_SETR_RM", "1") == "1"
 
 
@@ -59,7 +59,10 @@ class MeshCtx:
             os.environ["TT_MESH_GRAPH_DESC_PATH"] = os.environ["FLASH_MGD"]
         # ND=1: one card, no fabric, no CCL (allreduce is the identity)
         if ND > 1:
-            ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D)
+            _topo_env = os.environ.get("Q4_DF2_CCL_TOPO", os.environ.get("PFL_CCL_TOPO", "")).lower()
+            _mgd_s = os.environ.get("TT_MESH_GRAPH_DESC_PATH", "").lower()
+            _use_ring = (_topo_env == "ring") or (not _topo_env and ND == 4 and "ring" in _mgd_s)
+            ttnn.set_fabric_config(ttnn.FabricConfig.FABRIC_1D_RING if _use_ring else ttnn.FabricConfig.FABRIC_1D)
         # (1, 2) by default; (2, 1) for the DeepSeek prefill MoE ops (dispatch needs its neighbours on axis 0)
         self.shape = tuple(int(v) for v in os.environ.get("FLASH_MESH", "1,2" if ND == 2 else f"1,{ND}").split(","))
         self.tp_axis = 1 if self.shape == (1, ND) else 0     # the axis the two cards lie on
@@ -100,6 +103,13 @@ class MeshCtx:
     def hosts(self, t):
         return [ttnn.to_torch(d) for d in ttnn.get_device_tensors(t)]
 
+    def _ccl_topo(self):
+        _topo_env = os.environ.get("Q4_DF2_CCL_TOPO", os.environ.get("PFL_CCL_TOPO", "")).lower()
+        _mgd_s = os.environ.get("TT_MESH_GRAPH_DESC_PATH", "").lower()
+        if _topo_env == "ring" or (not _topo_env and ND == 4 and "ring" in _mgd_s):
+            return ttnn.Topology.Ring
+        return ttnn.Topology.Linear
+
     def _ccl_links(self):
         ov = int(os.environ.get("PFL_CCL_LINKS", "0"))
         if ov > 0:
@@ -107,6 +117,8 @@ class MeshCtx:
         env_l = os.environ.get("Q4_DF2_CCL_LINKS", "")
         if env_l:
             return max(1, int(env_l))
+        if ND == 4:
+            return 2
         if self.ccl is not None and hasattr(self.ccl, "get_num_links"):
             try:
                 return max(1, int(self.ccl.get_num_links(self.tp_axis)))
@@ -114,39 +126,80 @@ class MeshCtx:
                 pass
         return 1
 
+
+    def _get_ring_ag4(self):
+        ag4 = getattr(self, "_ring_ag4", None)
+        if ag4 is None:
+            from fl_ccl4 import RingAG4
+            ag4 = self._ring_ag4 = RingAG4(self.mesh)
+            print("[LEVER TP4_FAST_CCL active] 1-prog 4c 2-link direct-EDM bidirectional mcast AG", flush=True)
+        return ag4
+
     def all_gather_l1(self, t, num_links=None):
-        """Trace-safe L1 all_gather_async along dim=1 for [1,1,M<=32,H] -> [1,2,M,H] in L1 (4-link or 2-link)."""
+        """Trace-safe L1 all_gather_async along dim=1 for [1,1,M<=32,H] -> [1,ND,M,H] in L1 (Ring or Linear)."""
         if ND == 1:
             return t
         if t.memory_config().is_sharded():
             t = ttnn.to_memory_config(t, ttnn.L1_MEMORY_CONFIG)
+        if (
+            ND == 4
+            and os.environ.get("Q4_TP4_FAST_CCL", "0") == "1"
+            and len(t.shape) == 4
+            and int(t.shape[0]) == 1
+            and int(t.shape[1]) == 1
+            and int(t.shape[2]) <= 32
+            and int(t.shape[3]) % 128 == 0
+            and t.dtype == ttnn.bfloat16
+            and t.layout == ttnn.TILE_LAYOUT
+        ):
+            return self._get_ring_ag4()(t)
         links = num_links if num_links is not None else self._ccl_links()
+        pbuf = None
+        if os.environ.get("Q4_TP4_PERSIST_CCL", "0") == "1":
+            bufs = getattr(self, "_ag_l1_bufs", None)
+            if bufs is None:
+                bufs = self._ag_l1_bufs = {}
+                self._ag_l1_rot = {}
+            shp = list(t.shape)
+            shp[1] = ND
+            key = (tuple(shp), str(t.dtype), str(t.layout))
+            pair = bufs.get(key)
+            if pair is None:
+                pair = [
+                    ttnn.allocate_tensor_on_device(ttnn.Shape(shp), t.dtype, t.layout, self.mesh, ttnn.L1_MEMORY_CONFIG),
+                    ttnn.allocate_tensor_on_device(ttnn.Shape(shp), t.dtype, t.layout, self.mesh, ttnn.L1_MEMORY_CONFIG),
+                ]
+                bufs[key] = pair
+                self._ag_l1_rot[key] = 0
+            idx = self._ag_l1_rot[key]
+            self._ag_l1_rot[key] = idx ^ 1
+            pbuf = pair[idx]
         return ttnn.experimental.all_gather_async(
-            t, persistent_output_buffer=None, dim=1,
+            t, persistent_output_buffer=pbuf, dim=1,
             multi_device_global_semaphore=self.ccl.get_and_cycle_ag_semaphore_handles(self.tp_axis),
-            num_links=links, cluster_axis=self.tp_axis, topology=ttnn.Topology.Linear,
+            num_links=links, cluster_axis=self.tp_axis, topology=self._ccl_topo(),
             memory_config=ttnn.L1_MEMORY_CONFIG,
             barrier_semaphore=self.ccl.get_and_cycle_barrier_semaphore_handle(self.tp_axis),
         )
 
     def allreduce(self, t):
-        """[1,1,M,N] partials -> their sum across all ND cards (ND=1: identity)."""
+        """[1,1,M,N] partials -> their sum on all cards (ND=1: one card, nothing to sum)."""
         if ND == 1:
             return t
         M, N = t.shape[-2], t.shape[-1]
-        links = self._ccl_links() if (M >= 256 and os.environ.get("PFL_CCL_FAST", "0") == "1") else 1
-        topo = ttnn.Topology.Ring if os.environ.get("PFL_CCL_TOPO", "linear").lower() == "ring" else ttnn.Topology.Linear
+        links = self._ccl_links() if (M >= 256 and (os.environ.get("PFL_CCL_FAST", "0") == "1" or os.environ.get("Q4_DF2_AR_FAST", "0") == "1")) else 1
         g = ttnn.experimental.all_gather_async(t, persistent_output_buffer=None, dim=1,
                                                multi_device_global_semaphore=self.ccl.get_and_cycle_ag_semaphore_handles(self.tp_axis),
-                                               num_links=links, cluster_axis=self.tp_axis, topology=topo,
+                                               num_links=links, cluster_axis=self.tp_axis, topology=self._ccl_topo(),
                                                memory_config=ttnn.DRAM_MEMORY_CONFIG,
                                                barrier_semaphore=self.ccl.get_and_cycle_barrier_semaphore_handle(self.tp_axis))
         if M >= 256:
             acc = ttnn.slice(g, [0, 0, 0, 0], [1, 1, M, N])
-            for ci in range(1, ND):
-                nxt = ttnn.slice(g, [0, ci, 0, 0], [1, ci + 1, M, N])
-                acc = ttnn.add(acc, nxt)
-                ttnn.deallocate(nxt)
+            for c in range(1, ND):
+                sc = ttnn.slice(g, [0, c, 0, 0], [1, c + 1, M, N])
+                nacc = ttnn.add(acc, sc)
+                ttnn.deallocate(acc); ttnn.deallocate(sc)
+                acc = nacc
             ttnn.deallocate(g)
             return acc
         return ttnn.sum(g, dim=1, keepdim=True)
@@ -162,7 +215,7 @@ class MeshCtx:
             barrier_semaphore=self.ccl.get_and_cycle_barrier_semaphore_handle(self.tp_axis),
             num_links=links, memory_config=ttnn.DRAM_MEMORY_CONFIG,
             intermediate_memory_config=ttnn.DRAM_MEMORY_CONFIG,
-            topology=ttnn.Topology.Linear, cluster_axis=self.tp_axis,
+            topology=self._ccl_topo(), cluster_axis=self.tp_axis,
         )
         if links == 4 and t.dtype == ttnn.bfloat8_b:
             kw["chunks_per_sync"] = int(os.environ.get("PFL_RS_CPS", "4"))
@@ -179,7 +232,7 @@ class MeshCtx:
         kw = dict(
             persistent_output_buffer=None, dim=2,
             multi_device_global_semaphore=self.ccl.get_and_cycle_ag_semaphore_handles(self.tp_axis),
-            num_links=links, cluster_axis=self.tp_axis, topology=ttnn.Topology.Linear,
+            num_links=links, cluster_axis=self.tp_axis, topology=self._ccl_topo(),
             memory_config=ttnn.DRAM_MEMORY_CONFIG,
             barrier_semaphore=self.ccl.get_and_cycle_barrier_semaphore_handle(self.tp_axis),
         )
@@ -222,12 +275,12 @@ def build_gdn_tp(mc, sd, la, cdir):
     vs = lambda c: slice(c * vh, (c + 1) * vh)
     zs = lambda c: slice(c * V, (c + 1) * V)
     w = dict(
-        qkv=mc.shard([qkv[R[c]].T for c in range(ND)], cache=cdir / "gdn.qkv"),
-        a=mc.shard([sd[la + "in_proj_a.weight"][vs(c)].T for c in range(ND)], cache=cdir / "gdn.a"),
-        b=mc.shard([sd[la + "in_proj_b.weight"][vs(c)].T for c in range(ND)], cache=cdir / "gdn.b"),
-        z=mc.shard([sd[la + "in_proj_z.weight"][zs(c)].T for c in range(ND)], cache=cdir / "gdn.z"),
-        o=mc.shard([sd[la + "out_proj.weight"][:, zs(c)].T for c in range(ND)], cache=cdir / "gdn.o"),
-        ab=mc.shard([torch.cat([sd[la + "in_proj_a.weight"][vs(c)].T, sd[la + "in_proj_b.weight"][vs(c)].T], 1) for c in range(ND)],
+        qkv=mc.shard([qkv[R[c]].T for c in range(ND)], dtype=(ttnn.bfloat4_b if os.environ.get("Q4_DENSE_BF4", "0") == "1" else ttnn.bfloat8_b), cache=cdir / ("gdn.qkv.dbf4" if os.environ.get("Q4_DENSE_BF4", "0") == "1" else "gdn.qkv")),
+        a=mc.shard([sd[la + "in_proj_a.weight"][vs(c)].T for c in range(ND)], dtype=(ttnn.bfloat4_b if os.environ.get("Q4_DENSE_BF4", "0") == "1" else ttnn.bfloat8_b), cache=cdir / ("gdn.a.dbf4" if os.environ.get("Q4_DENSE_BF4", "0") == "1" else "gdn.a")),
+        b=mc.shard([sd[la + "in_proj_b.weight"][vs(c)].T for c in range(ND)], dtype=(ttnn.bfloat4_b if os.environ.get("Q4_DENSE_BF4", "0") == "1" else ttnn.bfloat8_b), cache=cdir / ("gdn.b.dbf4" if os.environ.get("Q4_DENSE_BF4", "0") == "1" else "gdn.b")),
+        z=mc.shard([sd[la + "in_proj_z.weight"][zs(c)].T for c in range(ND)], dtype=(ttnn.bfloat4_b if os.environ.get("Q4_DENSE_BF4", "0") == "1" else ttnn.bfloat8_b), cache=cdir / ("gdn.z.dbf4" if os.environ.get("Q4_DENSE_BF4", "0") == "1" else "gdn.z")),
+        o=mc.shard([sd[la + "out_proj.weight"][:, zs(c)].T for c in range(ND)], dtype=(ttnn.bfloat4_b if os.environ.get("Q4_DENSE_BF4", "0") == "1" else ttnn.bfloat8_b), cache=cdir / ("gdn.o.dbf4" if os.environ.get("Q4_DENSE_BF4", "0") == "1" else "gdn.o")),
+        ab=mc.shard([torch.cat([sd[la + "in_proj_a.weight"][vs(c)].T, sd[la + "in_proj_b.weight"][vs(c)].T], 1) for c in range(ND)], dtype=(ttnn.bfloat4_b if os.environ.get("Q4_DENSE_BF4", "0") == "1" else ttnn.bfloat8_b),
                     cache=cdir / "gdn.ab"),
     )
     A_log = mc.shard([sd[la + "A_log"][vs(c)].float() for c in range(ND)], dtype=ttnn.bfloat16, cache=cdir / "gdn.alog")
@@ -693,6 +746,37 @@ class TPPool:
         return ttnn.to_memory_config(ttnn.reshape(ttnn.concat(outs, dim=2), (1, 1, R, H)), ttnn.DRAM_MEMORY_CONFIG)
 
 
+def compute_auto_max_ctx(
+    free_bytes: int,
+    largest_contig_bytes: int,
+    n_qsa: int,
+    nkv_card: int,
+    chunk: int = 8192,
+    headroom_gb: float = 3.0,
+    min_ctx: int = 65536,
+    max_cap: int = 0,
+    layout: str = "blk4",
+) -> int:
+    """Compute max paged-KV context filling stable free DRAM while reserving headroom for dynamic scratch."""
+    del layout
+    assert n_qsa > 0 and nkv_card > 0 and chunk > 0
+    kv_b_per_tok = n_qsa * 2 * nkv_card * 272
+    idx_b_per_tok = n_qsa * 34
+    fixed_idx_pad = n_qsa * int(chunk) * 34
+    avail_total = max(0, int(free_bytes) - int(float(headroom_gb) * 1e9) - fixed_idx_pad)
+    raw_toks = int(avail_total / ((kv_b_per_tok + idx_b_per_tok) * 1.02))
+    per_tensor_b_per_tok = nkv_card * 272
+    max_by_contig = int((int(largest_contig_bytes) * 0.90) / per_tensor_b_per_tok)
+    toks = min(raw_toks, max_by_contig)
+    if max_cap and int(max_cap) > 0:
+        toks = min(toks, int(max_cap))
+    ctx = (toks // int(chunk)) * int(chunk)
+    min_fit = ((min_ctx * (kv_b_per_tok + idx_b_per_tok)) + fixed_idx_pad) < int(free_bytes)
+    if ctx < min_ctx and min_fit:
+        return (min_ctx // int(chunk)) * int(chunk)
+    return max(int(chunk), ctx)
+
+
 class TPModel:
     def __init__(self, mc, sessions=1, max_ctx=4096, kv_fmt="bf16", chunk=1024, slots=None, counts=None, log=print):
         from flash_qsa import QSAAttention
@@ -729,11 +813,14 @@ class TPModel:
                     lay["fast"] = [[ttnn.zeros([1, 1, D_], dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=m)
                                     for _ in range(4)] for _ in range(sessions)]
                     lay["auth"] = ["fused"] * sessions
-                    if os.environ.get("Q4_GDNQ_OPT", "0") == "1" and ND == 1:  # gdnq5: compact per-core [64, 1536] RM conv history
-                        lay["conv_pk"] = [ttnn.from_torch(torch.zeros(C_.GDN_VH * 2, 3 * 512, dtype=torch.bfloat16),
-                                                          dtype=ttnn.bfloat16, layout=ttnn.ROW_MAJOR_LAYOUT,
-                                                          device=m, memory_config=ttnn.DRAM_MEMORY_CONFIG)
-                                          for _ in range(sessions)]
+                    if os.environ.get("Q4_GDNQ_OPT", "0") == "1":  # gdnq5: compact per-core [nv_loc*2, 1536] RM conv history
+                        nv_loc = C_.GDN_VH // ND
+                        lay["conv_pk"] = [ttnn.from_torch(
+                            torch.zeros((ND * nv_loc * 2 if ND > 1 else nv_loc * 2), 3 * 512, dtype=torch.bfloat16),
+                            dtype=ttnn.bfloat16, layout=ttnn.ROW_MAJOR_LAYOUT,
+                            device=m, memory_config=ttnn.DRAM_MEMORY_CONFIG,
+                            mesh_mapper=(ttnn.ShardTensorToMesh(m, dim=0) if ND > 1 else None),
+                        ) for _ in range(sessions)]
                 g.set_external_state(*lay["states"][0])
                 if "fast" in lay:
                     g.fast_st = lay["fast"][0]
@@ -750,34 +837,29 @@ class TPModel:
                 sa = f"{p}.self_attn."
                 q, k_, v, o = (sd[sa + f"{n}_proj.weight"] for n in ("q", "k", "v", "o"))
                 qc, kc, oc = C_.Q_PER_CARD, C_.KV_PER_CARD, C_.O_PER_CARD
-                parts = dict(q=[q[c * qc:(c + 1) * qc].T for c in range(ND)], k=[k_[c * kc:(c + 1) * kc].T for c in range(ND)],
-                             v=[v[c * kc:(c + 1) * kc].T for c in range(ND)], o=[o[:, c * oc:(c + 1) * oc].T for c in range(ND)])
-                up_fn = lambda n, parts=parts, cdir=cdir: mc.shard(parts[n], cache=cdir / f"tp.qsa.{n}")
+                kv_c = lambda c: (c * C_.NKV) // ND if C_.NKV < ND else c
+                parts = dict(q=[q[c * qc:(c + 1) * qc].T for c in range(ND)], k=[k_[kv_c(c) * kc:(kv_c(c) + 1) * kc].T for c in range(ND)],
+                             v=[v[kv_c(c) * kc:(kv_c(c) + 1) * kc].T for c in range(ND)], o=[o[:, c * oc:(c + 1) * oc].T for c in range(ND)])
+                up_fn = lambda n, parts=parts, cdir=cdir: mc.shard(parts[n], dtype=(ttnn.bfloat4_b if (os.environ.get("Q4_DENSE_BF4", "0") == "1" and os.environ.get("Q4_DENSE_BF4_NO_QSA", "0") != "1") else ttnn.bfloat8_b), cache=cdir / (f"tp.qsa.{n}.dbf4" if (os.environ.get("Q4_DENSE_BF4", "0") == "1" and os.environ.get("Q4_DENSE_BF4_NO_QSA", "0") != "1") else f"tp.qsa.{n}"))
                 import flash_qsa as _fq
                 if _fq.ATT_QKV and ND == 1:                 # MK2 Q4_ATT_QKV: wq | wk | wv | wi | zero pad as one weight
                     wi_t = sd[sa + "indexer.index_qk_proj.weight"].T
                     fused = torch.cat([parts["q"][0], parts["k"][0], parts["v"][0], wi_t.to(parts["q"][0].dtype)], dim=1)
                     fused = torch.nn.functional.pad(fused, (0, _fq.QKV_PAD - fused.shape[1]))
                     parts["qkvi"] = [fused.contiguous()]
-                    up_fn = lambda n, parts=parts, cdir=cdir: mc.shard(parts[n], cache=cdir / f"tp.qsa.{n}")
+                    up_fn = lambda n, parts=parts, cdir=cdir: mc.shard(parts[n], dtype=(ttnn.bfloat4_b if (os.environ.get("Q4_DENSE_BF4", "0") == "1" and os.environ.get("Q4_DENSE_BF4_NO_QSA", "0") != "1") else ttnn.bfloat8_b), cache=cdir / (f"tp.qsa.{n}.dbf4" if (os.environ.get("Q4_DENSE_BF4", "0") == "1" and os.environ.get("Q4_DENSE_BF4_NO_QSA", "0") != "1") else f"tp.qsa.{n}"))
                     up_fn.qkv = True
                 lay["mix"] = QSAAttention(m, sd, sa, cdir, sessions=sessions, max_ctx=max_ctx, kv_fmt=kv_fmt, ckc=ckc(), mm=mmcfg.mm,
                                           rope_tab=(self.cos_all, self.sin_all), chunk=chunk, nh=C_.NH_CARD, nkv=C_.NKV_CARD, proj_up=up_fn, host=mc.host0, kv_axis=mc.one_axis)
                 lay["mix"]._mc = mc
+                lay["mix"]._mc = mc
             if C_.MOE:
                 lay["shared"] = TPShared(mc, sd, p, cdir, self.E1)
                 lay["router"] = mc.rep(sd[f"{p}.mlp.gate.weight"].T, cache=cdir / "router.bf16")
-                if os.environ.get("Q4_SH9", "0") == "1" and (ND == 1 or os.environ.get("Q4_DF2_EP2", "0") == "1" or os.environ.get("Q4_EMMV_BF4BF8", "0") == "1"):
+                if os.environ.get("Q4_SH9", "0") == "1" and (ND == 1 or os.environ.get("Q4_DF2_EP2", "0") == "1" or os.environ.get("Q4_DF2_EP4", "0") == "1" or os.environ.get("FLASH_EPMODE", "") in ("ep2", "ep4")):
                     rt_w = sd[f"{p}.mlp.gate.weight"].T
                     sg_w = sd[f"{p}.mlp.shared_expert_gate.weight"].T
-                    w288 = torch.cat([rt_w, sg_w.to(rt_w.dtype), torch.zeros(H, 31, dtype=rt_w.dtype)], dim=1)
-                    lay["router_sh9_h"] = w288
-                    if ND == 1 and os.environ.get("Q4_RT9_FUSE", "0") == "1":
-                        import rt9
-                        dt9 = ttnn.bfloat8_b if os.environ.get("Q4_RT9_BF8", "1") == "1" else ttnn.bfloat16
-                        lay["router_sh9_pk"] = mc.rep(rt9.pack_w_rt9(w288), dtype=dt9)
-                    else:
-                        lay["router_sh9"] = mc.rep(w288)
+                    lay["router_sh9"] = mc.rep(torch.cat([rt_w, sg_w.to(rt_w.dtype), torch.zeros(H, 31, dtype=rt_w.dtype)], dim=1))
                 self.experts.load_router(L, sd[f"{p}.mlp.gate.weight"])
             else:
                 lay["shared"] = TPDenseMLP(mc, sd, p, cdir)
@@ -808,38 +890,39 @@ class TPModel:
         pl = C_.PLE_LAYERS[0]                                   # the PLE n-gram layer (index 1 for Flash-Next)
         self.ples = [HostPLE(pl) for _ in range(sessions)]
         psd = hf([f"{PFX}layers.{pl}.ple.key_proj.weight", f"{PFX}layers.{pl}.ple.value_proj.weight"])
-        self.ple_kp = mc.rep(psd[f"{PFX}layers.{pl}.ple.key_proj.weight"].T, ttnn.bfloat8_b, cache=CACHE_TP / "ple.kp")
-        self.ple_vp = mc.rep(psd[f"{PFX}layers.{pl}.ple.value_proj.weight"].T, ttnn.bfloat8_b, cache=CACHE_TP / "ple.vp")
+        _pdt = ttnn.bfloat4_b if os.environ.get("Q4_DENSE_BF4", "0") == "1" else ttnn.bfloat8_b
+        _psx = ".dbf4" if os.environ.get("Q4_DENSE_BF4", "0") == "1" else ""
+        self.ple_kp = mc.rep(psd[f"{PFX}layers.{pl}.ple.key_proj.weight"].T, _pdt, cache=CACHE_TP / f"ple.kp{_psx}")
+        self.ple_vp = mc.rep(psd[f"{PFX}layers.{pl}.ple.value_proj.weight"].T, _pdt, cache=CACHE_TP / f"ple.vp{_psx}")
         self.dense_gb = self._dram()
         log(f"[tp] dense + KV/state per card {self.dense_gb:.2f} GB, {time.time()-t0:.0f}s")
         # expert pools: per-card slots from what is left (or a fixed count)
         if not C_.MOE:
             slots = 0
         if slots is None:
-            if os.environ.get("Q4_EMMV_BF4BF8", "0") == "1":
-                slots = E // ND
-            else:
-                ck = getattr(self, "chunk_rows", 1024)
-                rsv = os.environ.get("FLASH_RESERVE_GB") or str(2.0 + float(os.environ.get("FLASH_RESERVE_PER_K", "0.6")) * max(0, ck / 1024 - 1))
-                budget = float(os.environ.get("FLASH_DRAM_GB", "33.0")) - float(rsv)
-                self.reserve_gb = float(rsv)
-                slots = int(min(E // ND, max(0, (budget - self.dense_gb) * 1e9 // (NL * EXPERT_BYTES))))
-                if ND == 1 and slots < E // ND:
-                    raise RuntimeError(f"ND=1: only {slots} of {E} experts fit per layer (budget {budget:.1f} GB, dense {self.dense_gb:.1f} GB)")
+            # reserve for prefill intermediates grows with the chunk (bigger chunks borrow resident expert slots)
+            ck = getattr(self, "chunk_rows", 1024)
+            rsv = os.environ.get("FLASH_RESERVE_GB") or str(2.0 + float(os.environ.get("FLASH_RESERVE_PER_K", "0.6")) * max(0, ck / 1024 - 1))
+            budget = float(os.environ.get("FLASH_DRAM_GB", "33.0")) - float(rsv)
+            self.reserve_gb = float(rsv)
+            slots = int(min(E // ND, max(0, (budget - self.dense_gb) * 1e9 // (NL * EXPERT_BYTES))))
+            if ND == 1 and slots < E // ND:       # one card has no CPU lane: every expert must be resident
+                raise RuntimeError(f"ND=1: only {slots} of {E} experts fit per layer (budget {budget:.1f} GB, dense {self.dense_gb:.1f} GB)")
         self.slots = slots
         self.upl = TPUploader(mc)
         order = {L: [int(e) for e in np.argsort(-counts[L], kind="stable")] if counts is not None else list(range(E)) for L in range(NL)}
-        if os.environ.get("Q4_EMMV_BF4BF8", "0") == "1":          # Single-copy native BF4/BF8 pool (skips BsPool!)
+        if os.environ.get("Q4_EMMV_BF4BF8", "0") == "1":
             import fl_bf4bf8
             assert ND in (1, 2, 4), f"Q4_EMMV_BF4BF8 requires ND in (1,2,4), got {ND}"
             print(f"[LEVER EMMV_BF4BF8 active] single-copy native {fl_bf4bf8.BF_MODE} pool (EP={ND}, sh9={int(fl_bf4bf8.SH9)}, zero BsPool)", flush=True)
             self.pools = [fl_bf4bf8.Bf4Bf8Pool(mc, L) for L in range(NL)]
-        elif os.environ.get("FLASH_EXPERTS", "bsfp4") == "bsfp4" or (os.environ.get("PFL_MOE_FAST", "0") == "1" and ND == 1):
+        elif os.environ.get("FLASH_EXPERTS", "bsfp4") == "bsfp4":   # P2e: Inkling's bsfp4 ExpertMM4 (fl_bsfp4.py)
             import fl_bsfp4
-            if os.environ.get("FLASH_EPMODE", "") == "slot":
+            if os.environ.get("FLASH_EPMODE", "") == "slot":     # P4d: slot EP, all experts on every card
                 assert K % ND == 0, "slot EP: routed slots must split evenly over the cards"
-            elif os.environ.get("Q4_DF2_EP2", "0") == "1" or os.environ.get("FLASH_EPMODE", "") == "ep2":
-                assert ND == 2 and slots == E // ND, f"bsfp4 EP2: ND={ND} slots={slots}" 
+            elif (os.environ.get("Q4_DF2_EP2", "0") == "1" or os.environ.get("Q4_DF2_EP4", "0") == "1"
+                  or os.environ.get("FLASH_EPMODE", "") in ("ep2", "ep4")):
+                assert ND in (2, 4) and slots == E // ND, f"bsfp4 EP: ND={ND} slots={slots}"
             else:
                 assert ND == 1 and slots == E, "bsfp4 path: one card, all experts resident"
             self.pools = [fl_bsfp4.BsPool(mc, L) for L in range(NL)]
@@ -870,6 +953,52 @@ class TPModel:
     def _dram(self):
         v = ttnn.get_memory_view(self.mc.mesh, ttnn.BufferType.DRAM)
         return v.num_banks * v.total_bytes_allocated_per_bank / 1e9
+
+    def alloc_long_kv(self, max_ctx="auto", chunk: int = 8192, headroom_gb: float = 3.0, max_cap: int = 0, steps_to_refresh=None):
+        """Allocate deferred LongBF8Backend stores, sizing context to fill remaining stable DRAM when max_ctx='auto'."""
+        v = ttnn.get_memory_view(self.mc.mesh, ttnn.BufferType.DRAM)
+        total_b = int(v.num_banks * v.total_bytes_per_bank)
+        used_before_b = int(v.num_banks * v.total_bytes_allocated_per_bank)
+        free_b = int(v.num_banks * v.total_bytes_free_per_bank)
+        contig_b = int(v.num_banks * v.largest_contiguous_bytes_free_per_bank)
+        qsa_layers = [lay["mix"] for lay in self.layers if lay["type"] != "linear_attention"]
+        auto_mode = (str(max_ctx).strip().lower() == "auto") or (int(max_ctx) <= 0)
+        if auto_mode:
+            ctx = compute_auto_max_ctx(
+                free_b, contig_b, len(qsa_layers), C_.NKV_CARD,
+                chunk=chunk, headroom_gb=headroom_gb, max_cap=max_cap,
+            )
+        else:
+            ctx = int(max_ctx)
+            assert ctx % chunk == 0, f"max_ctx={ctx} must be a multiple of chunk={chunk}"
+
+        self.max_ctx = ctx
+        self.cos_all, self.sin_all = compute_rope_freqs(C_.ROT_DIM, max(ctx, 4096) + 64, C_.ROPE_THETA)
+        rope_tab = (self.cos_all, self.sin_all)
+        for qsa in qsa_layers:
+            qsa.T = ctx
+            qsa.nb = ctx // C_.CR
+            qsa.rope_tab = rope_tab
+            lb = getattr(qsa, "_long_bf8", None)
+            if lb is not None:
+                lb.alloc_stores(ctx)
+                if not lb.has_idx_mod and qsa.kc is None:
+                    qsa.kc = ttnn.zeros([self.sessions, 1, qsa.nb + qsa.kpad, C_.IDXD], dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh)
+        for st in (steps_to_refresh or ()):
+            if st is not None:
+                st.rope_tab = rope_tab
+
+        dram_after = self._dram()
+        self.total_gb = dram_after
+        kv_alloc_gb = max(0.0, dram_after - (used_before_b / 1e9))
+        return {
+            "max_ctx": ctx,
+            "total_gb": total_b / 1e9,
+            "free_before_gb": free_b / 1e9,
+            "dram_after_gb": dram_after,
+            "kv_alloc_gb": kv_alloc_gb,
+            "headroom_gb": (total_b / 1e9) - dram_after,
+        }
 
     def _t(self, k, t0):
         self.tm[k] = self.tm.get(k, 0.0) + time.time() - t0
@@ -944,7 +1073,7 @@ class TPModel:
             gu, dn = self.experts.maps[L]
             y = bfp.experts([gu[e] for e in idx[miss]], 4, [dn[e] for e in idx[miss]], 4, w[miss], H, I,
                             np.ascontiguousarray(xr[:H]))
-            ttnn.copy_host_to_device_tensor(mc.host_parts([torch.from_numpy(y).view(1, 1, 1, H).to(torch.bfloat16), self.zrow[-1]],
+            ttnn.copy_host_to_device_tensor(mc.host_parts([torch.from_numpy(y).view(1, 1, 1, H).to(torch.bfloat16)] + [self.zrow[-1]] * (ND - 1),
                                                           ttnn.bfloat16, ttnn.TILE_LAYOUT), self.ry)
             part = ttnn.add(part, self.ry)
             self._t("cpu", t0)
@@ -1092,7 +1221,7 @@ class TPModel:
         self.pos[s] = p + 1
         fx, _ = self.final(h)
         lg = ttnn.to_layout(ttnn.matmul(fx, self.head, compute_kernel_config=ckc(), dtype=ttnn.float32), ttnn.ROW_MAJOR_LAYOUT)
-        out = torch.cat([x.float().reshape(-1)[:self.head_hv] for x in mc.hosts(lg)])
+        out = torch.cat([x.float().reshape(-1) for x in mc.hosts(lg)])
         if self.swaps_per_token > 0:
             t0 = time.time(); self._adapt(); self._t("swap", t0)
         return out

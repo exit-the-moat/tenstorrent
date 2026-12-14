@@ -45,6 +45,8 @@ TB16          = 2048
 
 _PLAN_CACHE = {}
 _SCRATCH_CACHE = {}
+_PAGE_TABLE_CACHE = {}
+KV_PAGE_TOKENS = 1024
 
 
 def _is_mesh(dev):
@@ -182,6 +184,35 @@ class LongKVGatherScratch:
         self._pos.clear(); self._curpos.clear()
 
 
+def get_shared_page_table(dev, max_pages: int = 4096):
+    """Allocate or reuse one persistent trace-safe uint32 RM page table [1, 1, 1, N_PT] per device/mesh."""
+    k = id(dev)
+    pt = _PAGE_TABLE_CACHE.get(k)
+    n_need = ((max(64, int(max_pages)) + 63) // 64) * 64
+    if pt is not None and int(pt.shape[-1]) >= n_need:
+        return pt
+    if pt is not None:
+        ttnn.deallocate(pt)
+    pt_h = torch.arange(n_need, dtype=torch.int32).view(1, 1, 1, n_need).contiguous()
+    pt = _rep(dev, pt_h, ttnn.uint32, RM, DRAM)
+    _PAGE_TABLE_CACHE[k] = pt
+    return pt
+
+
+def set_page_table(dev, logical_to_phys, page_table=None):
+    """Update persistent device page table in-place outside trace (~9 KB H2D, trace-safe fixed DRAM address)."""
+    pt = page_table if page_table is not None else _PAGE_TABLE_CACHE.get(id(dev))
+    if pt is None:
+        return None
+    n_pt = int(pt.shape[-1])
+    pt_h = torch.arange(n_pt, dtype=torch.int32)
+    n_copy = min(len(logical_to_phys), n_pt)
+    if n_copy > 0:
+        pt_h[:n_copy] = torch.tensor(logical_to_phys[:n_copy], dtype=torch.int32)
+    ttnn.copy_host_to_device_tensor(_hmk(dev, pt_h.view(1, 1, 1, n_pt).contiguous(), ttnn.uint32, RM), pt)
+    return pt
+
+
 def get_shared_scratch(dev, nkv=1, hd=256, max_r=8):
     key = (id(dev), int(nkv), int(hd), int(max_r))
     sc = _SCRATCH_CACHE.get(key)
@@ -202,7 +233,7 @@ class LongKVStoreBF8:
     """
 
     def __init__(self, dev, max_ctx=1056768, nkv=1, hd=256, max_r=8, scratch=None,
-                 layout="tile32", k_buf=None, v_buf=None):
+                 layout="tile32", k_buf=None, v_buf=None, page_table_dev=None):
         assert hd == 256, f"LongKVStoreBF8 requires hd=256, got {hd}"
         assert max_ctx % 32 == 0, f"max_ctx={max_ctx} must be a multiple of 32"
         assert layout in ("tile32", "blk4"), f"Unknown layout={layout!r}"
@@ -215,6 +246,7 @@ class LongKVStoreBF8:
         self.max_r = int(max_r)
         self.layout = layout
         self.scratch = scratch if scratch is not None else get_shared_scratch(dev, nkv=nkv, hd=hd, max_r=max_r)
+        self.page_table_dev = page_table_dev
         self._owns_kv = (k_buf is None and v_buf is None)
 
         if k_buf is not None and v_buf is not None:
@@ -276,7 +308,7 @@ def prepare_sparse_step(store, positions, R=None):
     for r, p in enumerate(plist):
         pos_h[0, 0, 0, r] = p
         if p < 2048:
-            # Seamless short-context dense attention over contiguous blk4 blocks 0..p//4!
+            # Seamless short-context dense attention over contiguous blk4 blocks 0..p//4
             cp_h[r] = p
         else:
             tail_len = (p + 1) & 3
@@ -471,10 +503,12 @@ def _get_decode_wr_plan(R, NKV, NB_MAX, src_is_bf8, k_in, v_in, pos_dev, k_store
     return plan
 
 
-def _get_decode_wr_blk4_plan(R, NKV, NB_MAX_4, src_is_bf8, k_in, v_in, pos_dev, k_store, v_store):
-    key = ("dec_wr_blk4", R, NKV, NB_MAX_4, src_is_bf8,
+def _get_decode_wr_blk4_plan(R, NKV, NB_MAX_4, src_is_bf8, k_in, v_in, pos_dev, k_store, v_store, page_table=None):
+    pt_bytes = int(page_table.shape[-1]) * 4 if page_table is not None else 0
+    key = ("dec_wr_blk4", R, NKV, NB_MAX_4, src_is_bf8, pt_bytes,
            k_in.memory_config(), v_in.memory_config(), pos_dev.memory_config(),
-           k_store.memory_config(), v_store.memory_config())
+           k_store.memory_config(), v_store.memory_config(),
+           page_table.memory_config() if page_table is not None else None)
     plan = _PLAN_CACHE.get(key)
     if plan is not None:
         return plan
@@ -488,6 +522,7 @@ def _get_decode_wr_blk4_plan(R, NKV, NB_MAX_4, src_is_bf8, k_in, v_in, pos_dev, 
         + ttnn.TensorAccessorArgs(pos_dev).get_compile_time_args()
         + ttnn.TensorAccessorArgs(k_store).get_compile_time_args()
         + ttnn.TensorAccessorArgs(v_store).get_compile_time_args()
+        + (ttnn.TensorAccessorArgs(page_table).get_compile_time_args() if page_table is not None else [])
     )
     dm_src = os.path.join(_KDIR, "qsa_write_decode_blk4_dm.cpp")
     cmp_src = os.path.join(_KDIR, "qsa_write_decode_blk4_compute.cpp")
@@ -497,14 +532,15 @@ def _get_decode_wr_blk4_plan(R, NKV, NB_MAX_4, src_is_bf8, k_in, v_in, pos_dev, 
             _cb_desc(0, 8 * TB8, TB8, ttnn.bfloat8_b, crs),
             _cb_desc(2, 3520, 3520, ttnn.uint32, crs),
         ]
-        plan = (crs, rta, acc_ct, dm_src, None, cbs)
     else:
         cbs = [
             _cb_desc(0, 8 * TB16, TB16, ttnn.bfloat16, crs),
             _cb_desc(1, 8 * TB8,  TB8,  ttnn.bfloat8_b, crs),
             _cb_desc(2, 3520, 3520, ttnn.uint32, crs),
         ]
-        plan = (crs, rta, acc_ct, dm_src, cmp_src, cbs)
+    if page_table is not None:
+        cbs.append(_cb_desc(3, pt_bytes, pt_bytes, ttnn.uint32, crs))
+    plan = (crs, rta, acc_ct, dm_src, None if src_is_bf8 else cmp_src, cbs)
 
     _PLAN_CACHE[key] = plan
     return plan
@@ -521,25 +557,30 @@ def qsa_write_decode_bf8(store, k_in, v_in, pos_dev, R=1):
     src_is_bf8 = 1 if k_in.dtype == ttnn.bfloat8_b else 0
     assert (v_in.dtype == ttnn.bfloat8_b) == bool(src_is_bf8)
 
+    pt = getattr(store, "page_table_dev", None) if store.layout == "blk4" else None
+    use_pt = 1 if pt is not None else 0
+    pt_bytes = int(pt.shape[-1]) * 4 if pt is not None else 0
     cra = [k_in.buffer_address(), v_in.buffer_address(), pos_dev.buffer_address(),
            store.k.buffer_address(), store.v.buffer_address()]
+    if pt is not None:
+        cra.append(pt.buffer_address())
 
     if store.layout == "blk4":
         crs, rta, acc_ct, dm_src, cmp_src, cbs = _get_decode_wr_blk4_plan(
-            R, store.nkv, store.nb_max_4, src_is_bf8, k_in, v_in, pos_dev, store.k, store.v
+            R, store.nkv, store.nb_max_4, src_is_bf8, k_in, v_in, pos_dev, store.k, store.v, page_table=pt
         )
-        nb_arg = store.nb_max_4
+        ct_tail = [store.nb_max_4, use_pt, pt_bytes] + acc_ct
     else:
         crs, rta, acc_ct, dm_src, cmp_src, cbs = _get_decode_wr_plan(
             R, store.nkv, store.nb_max, src_is_bf8, k_in, v_in, pos_dev, store.k, store.v
         )
-        nb_arg = store.nb_max
+        ct_tail = [store.nb_max] + acc_ct
 
     k_dm0 = ttnn.KernelDescriptor(
         kernel_source=dm_src,
         source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
         core_ranges=crs,
-        compile_time_args=[0, src_is_bf8, R, store.nkv, nb_arg] + acc_ct,
+        compile_time_args=[0, src_is_bf8, R, store.nkv] + ct_tail,
         runtime_args=rta,
         common_runtime_args=cra,
         config=ttnn.ReaderConfigDescriptor(),
@@ -548,7 +589,7 @@ def qsa_write_decode_bf8(store, k_in, v_in, pos_dev, R=1):
         kernel_source=dm_src,
         source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
         core_ranges=crs,
-        compile_time_args=[1, src_is_bf8, R, store.nkv, nb_arg] + acc_ct,
+        compile_time_args=[1, src_is_bf8, R, store.nkv] + ct_tail,
         runtime_args=rta,
         common_runtime_args=cra,
         config=ttnn.WriterConfigDescriptor(),
@@ -570,7 +611,8 @@ def qsa_write_decode_bf8(store, k_in, v_in, pos_dev, R=1):
         kernels.append(k_cmp)
 
     prog = ttnn.ProgramDescriptor(kernels=kernels, semaphores=[], cbs=cbs)
-    return ttnn.generic_op([k_in, v_in, pos_dev, store.k, store.v], prog)
+    io = [k_in, v_in, pos_dev, store.k, store.v] + ([pt] if pt is not None else [])
+    return ttnn.generic_op(io, prog)
 
 
 # ---------------------------------------------------------------------------
@@ -621,12 +663,14 @@ def _get_gather_plan(R, NKV, NB_MAX, k_store, v_store, blk_ids, pos_dev, k_gathe
     return plan
 
 
-def _get_gather_blk4_plan(R, NKV, NB_MAX_4, k_store, v_store, blk_ids, pos_dev, k_gather, v_gather):
+def _get_gather_blk4_plan(R, NKV, NB_MAX_4, k_store, v_store, blk_ids, pos_dev, k_gather, v_gather, page_table=None):
     n_cores = min(110, NKV * PAGES_PER_ROW)
-    key = ("gather_blk4", R, NKV, NB_MAX_4, n_cores,
+    pt_bytes = int(page_table.shape[-1]) * 4 if page_table is not None else 0
+    key = ("gather_blk4", R, NKV, NB_MAX_4, n_cores, pt_bytes,
            k_store.memory_config(), v_store.memory_config(),
            blk_ids.memory_config(), pos_dev.memory_config(),
-           k_gather.memory_config(), v_gather.memory_config())
+           k_gather.memory_config(), v_gather.memory_config(),
+           page_table.memory_config() if page_table is not None else None)
     plan = _PLAN_CACHE.get(key)
     if plan is not None:
         return plan
@@ -640,6 +684,7 @@ def _get_gather_blk4_plan(R, NKV, NB_MAX_4, k_store, v_store, blk_ids, pos_dev, 
         + ttnn.TensorAccessorArgs(pos_dev).get_compile_time_args()
         + ttnn.TensorAccessorArgs(k_gather).get_compile_time_args()
         + ttnn.TensorAccessorArgs(v_gather).get_compile_time_args()
+        + (ttnn.TensorAccessorArgs(page_table).get_compile_time_args() if page_table is not None else [])
     )
     dm_src = os.path.join(_KDIR, "qsa_sparse_gather_blk4_dm.cpp")
 
@@ -655,6 +700,9 @@ def _get_gather_blk4_plan(R, NKV, NB_MAX_4, k_store, v_store, blk_ids, pos_dev, 
         cache_sz = 64 * (4 + TB8)     # 69,888 B (64 tags + 64 * 1,088 B records)
         cbs.append(_cb_desc(4, cache_sz, cache_sz, ttnn.uint32, crs))
         cbs.append(_cb_desc(5, cache_sz, cache_sz, ttnn.uint32, crs))
+    if page_table is not None:
+        cbs.append(_cb_desc(6, pt_bytes, pt_bytes, ttnn.uint32, crs))
+        cbs.append(_cb_desc(7, pt_bytes, pt_bytes, ttnn.uint32, crs))
 
     plan = (crs, rta, acc_ct, dm_src, cbs, n_cores)
     _PLAN_CACHE[key] = plan
@@ -671,16 +719,21 @@ def qsa_sparse_gather_bf8(store, blk_ids, pos_dev, R=1, n_blks=None):
     """
     R = int(R)
     k_gather, v_gather = store.scratch.get_buffers(R)
+    pt = getattr(store, "page_table_dev", None) if store.layout == "blk4" else None
+    use_pt = 1 if pt is not None else 0
+    pt_bytes = int(pt.shape[-1]) * 4 if pt is not None else 0
     cra = [
         store.k.buffer_address(), store.v.buffer_address(),
         blk_ids.buffer_address(), pos_dev.buffer_address(),
         k_gather.buffer_address(), v_gather.buffer_address(),
     ]
+    if pt is not None:
+        cra.append(pt.buffer_address())
     if store.layout == "blk4":
         crs, rta, acc_ct, dm_src, cbs, nc = _get_gather_blk4_plan(
-            R, store.nkv, store.nb_max_4, store.k, store.v, blk_ids, pos_dev, k_gather, v_gather
+            R, store.nkv, store.nb_max_4, store.k, store.v, blk_ids, pos_dev, k_gather, v_gather, page_table=pt
         )
-        ct_base = [R, store.nkv, store.nb_max_4, nc]
+        ct_base = [R, store.nkv, store.nb_max_4, nc, use_pt, pt_bytes]
     else:
         crs, rta, acc_ct, dm_src, cbs, nb, bs = _get_gather_plan(
             R, store.nkv, store.nb_max, store.k, store.v, blk_ids, pos_dev, k_gather, v_gather, n_blks=n_blks
@@ -706,7 +759,8 @@ def qsa_sparse_gather_bf8(store, blk_ids, pos_dev, R=1, n_blks=None):
         config=ttnn.WriterConfigDescriptor(),
     )
     prog = ttnn.ProgramDescriptor(kernels=[k_dm0, k_dm1], semaphores=[], cbs=cbs)
-    ttnn.generic_op([store.k, store.v, blk_ids, pos_dev, k_gather, v_gather], prog)
+    io = [store.k, store.v, blk_ids, pos_dev, k_gather, v_gather] + ([pt] if pt is not None else [])
+    ttnn.generic_op(io, prog)
     return k_gather, v_gather
 
 

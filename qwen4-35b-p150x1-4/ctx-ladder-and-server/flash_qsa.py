@@ -1,5 +1,4 @@
 import os
-import q4_presets as _q4p; _q4p.apply_defaults()
 # flash1: Qwen Sparse Attention (QSA) layer for Qwen3.8-Flash-Next on tt-metal, sessions x long context.
 #
 # KV cache per layer: [sessions*2, 1, T, 512] ROW_MAJOR, one row per token and KV head, packed [V(256) | K(256)]
@@ -47,8 +46,8 @@ ATT_OUT = _os.environ.get("Q4_ATT_OUT", "0") == "1"
 PFL_DENSE_ATT = _os.environ.get("PFL_DENSE_ATT", "1") == "1"
 PFL_BLOCKMASK = _os.environ.get("PFL_BLOCKMASK", "1") == "1"
 PFL_SKIP_CAUSAL_IDX = _os.environ.get("PFL_SKIP_CAUSAL_IDX", "1") == "1"   # pfi: causal chunks under dense attention do not read idx
-PFL_QSA_OPT = _os.environ.get("PFL_QSA_OPT", "0") == "1"   # p3_qsa: fused QKV/heads/RoPE + blk2mask + mean4 + inc TILE KV + HiFi2 2D-mcast (default OFF)
-PFL_QSA_TURBO = _os.environ.get("PFL_QSA_TURBO", "0") == "1"   # p4_qsa: 110c fused QKV/kv_slab + FPU mean4/kc + fused idx_score + 4-way b4 blk2mask + 1-wave 4x1536 bf8 SDPA + fused post-gate (default OFF)
+PFL_QSA_OPT = _os.environ.get("PFL_QSA_OPT", "0") == "1"
+PFL_QSA_TURBO = _os.environ.get("PFL_QSA_TURBO", "0") == "1"
 _PFL_QSA_OPT_SAID = False
 _PFL_QSA_TURBO_SAID = False
 _PF_MASK = {}
@@ -431,7 +430,8 @@ class QSAAttention:
         self._host = host or ttnn.to_torch
         self.dev, self.sessions, self.T, self.kv_fmt = dev, sessions, max_ctx, kv_fmt
         self.rope_tab = rope_tab
-        assert chunk % 128 == 0 and max_ctx % chunk == 0, (max_ctx, chunk)   # the slab writer needs cache seq % chunk == 0
+        defer_kv = (max_ctx == 0) and (_os.environ.get("Q4_LONG_BF8", "0") == "1")
+        assert chunk % 128 == 0 and (defer_kv or max_ctx % chunk == 0), (max_ctx, chunk)   # the slab writer needs cache seq % chunk == 0
         self.chunk = chunk
         self.ckc = ckc
         self.mm = mm or ttnn.matmul
@@ -461,9 +461,9 @@ class QSAAttention:
         self._long_bf8 = None
         if _os.environ.get("Q4_LONG_BF8", "0") == "1":
             import fl_long_bf8_hooks
-            self._long_bf8 = fl_long_bf8_hooks.LongBF8Backend(self, dev, sessions, max_ctx, chunk)
+            self._long_bf8 = fl_long_bf8_hooks.LongBF8Backend(self, dev, sessions, max_ctx, chunk, defer_alloc=defer_kv)
             self.kv = None
-            self.kc = None if self._long_bf8.has_idx_mod else ttnn.zeros(
+            self.kc = None if (defer_kv or self._long_bf8.has_idx_mod) else ttnn.zeros(
                 [sessions, 1, self.nb + self.kpad, IDXD], dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=dev
             )
         else:
@@ -515,7 +515,7 @@ class QSAAttention:
         self._pf_wall = None
         self._pf_ks = [[] for _ in range(sessions)]
         self._pf_vs = [[] for _ in range(sessions)]
-        if (PFL_QSA_OPT or PFL_QSA_TURBO) and self.wqkvi is None:
+        if (PFL_QSA_OPT or PFL_QSA_TURBO or self._long_bf8 is not None) and self.wqkvi is None:
             global _PFL_QSA_OPT_SAID, _PFL_QSA_TURBO_SAID
             import fl_qsa_pf
             self._pf_wall = fl_qsa_pf.build_pf_wall(dev, sd, prefix, self.nh, self.nkv, HD, cdir=cdir)
@@ -727,6 +727,8 @@ class QSAAttention:
         assert start % 128 == 0 and S % 128 == 0
         if self._long_bf8 is not None:
             return self._long_bf8.prefill(x, session, start, valid, cos, sin)
+        if DENSE_SDPA:
+            raise NotImplementedError("Q4_DENSE_SDPA: chunked prefill fill is ungated; use token-by-token prefill")
         if PFL_QSA_TURBO and PFL_DENSE_ATT and self._pf_wall is not None and self.kv_fmt == "bf16" and _os.environ.get('PFL_DENSE_MODE', 'all') == 'all':
             import fl_qsa_turbo
             _dmax = int(_os.environ.get("PFL_DENSE_MAX_LK", "1000000000"))
@@ -734,13 +736,6 @@ class QSAAttention:
                 out = fl_qsa_turbo.prefill_turbo(self, x, session, start, valid, cos, sin)
             else:
                 out = fl_qsa_turbo.prefill_turbo_sparse(self, x, session, start, valid, cos, sin)
-            if DENSE_SDPA:
-                self._sync_dense(session, start + valid)
-            return out
-        if PFL_QSA_OPT and PFL_DENSE_ATT and self._pf_wall is not None and _os.environ.get('PFL_DENSE_MODE', 'all') == 'all':
-            out = self._prefill_opt(x, session, start, valid, cos, sin)
-            if DENSE_SDPA:
-                self._sync_dense(session, start + valid)
             return out
         _SEG_CTX['start'] = start
         _t = _seg_start(self.dev)
@@ -803,193 +798,6 @@ class QSAAttention:
         _t = _seg(self.dev, 'prime', _t)
         self.pos[session] = start + valid
         return out
-
-    def _prefill_opt(self, x, session, start, valid, cos, sin):
-        """p3_qsa fast prefill path (opt-in PFL_QSA_OPT=1): fused QKV+gate+indexer 2D-mcast matmul,
-        nlp_create_qkv_heads, partial rotary_embedding_hf, mean4_tile_dm, blk2mask_dm, incremental TILE KV,
-        and 8x8 q256/k128 HiFi2 SDPA (pure causal on chunk 0). Decode KV/windows remain 100% compatible."""
-        import fl_qsa_pf as pf
-        S = int(x.shape[-2])
-        H_ = int(x.shape[-1])
-        _SEG_CTX['start'] = start
-        _t = _seg_start(self.dev)
-
-        # 1. Fused QKV + gate + indexer matmul + tile-native head split + norm + partial RoPE
-        ck = pf.ck_pf(self.dev)
-        N_all = int(self._pf_wall.shape[-1])
-        f = ttnn.matmul(x, self._pf_wall, program_config=pf.cfg2d(self.dev, S, H_, N_all, bw=8), compute_kernel_config=ck)
-        nqkv = (self.nh + 2 * self.nkv) * HD
-        ng = self.nh * HD
-        nqi = IDXH * IDXD
-        qkv_sl = ttnn.slice(f, [0, 0, 0, 0], [1, 1, S, nqkv])
-        gate = ttnn.slice(f, [0, 0, 0, nqkv], [1, 1, S, nqkv + ng])
-        qi_sl = ttnn.slice(f, [0, 0, 0, nqkv + ng], [1, 1, S, nqkv + ng + nqi])
-        ki = ttnn.slice(f, [0, 0, 0, nqkv + ng + nqi], [1, 1, S, nqkv + ng + nqi + IDXD])
-        q, k, v = ttnn.experimental.nlp_create_qkv_heads(
-            qkv_sl, num_heads=self.nh, num_kv_heads=self.nkv, transpose_k_heads=False,
-            memory_config=ttnn.DRAM_MEMORY_CONFIG,
-        )
-        q = ttnn.rms_norm(q, weight=self.qn, epsilon=1e-6)
-        k = ttnn.rms_norm(k, weight=self.kn, epsilon=1e-6)
-        qk = pf.partial_rope_hf(ttnn.concat([q, k], dim=1), cos, sin, rot=ROT)
-        q = ttnn.slice(qk, [0, 0, 0, 0], [1, self.nh, S, HD])
-        k = ttnn.slice(qk, [0, self.nh, 0, 0], [1, self.nh + self.nkv, S, HD])
-        qi, _, _ = ttnn.experimental.nlp_create_qkv_heads(
-            qi_sl, num_heads=IDXH, num_kv_heads=0, transpose_k_heads=False,
-            memory_config=ttnn.DRAM_MEMORY_CONFIG,
-        )
-        qi = pf.partial_rope_hf(ttnn.rms_norm(qi, weight=self.iqn, epsilon=1e-6), cos, sin, rot=ROT)
-        _t = _seg(self.dev, 'qkv', _t)
-
-        # 2. Write RM KV slab for decode compatibility (1 fused concat + to_layout RM across KV heads)
-        vk_rm = ttnn.to_layout(ttnn.concat([v, k], dim=-1), ttnn.ROW_MAJOR_LAYOUT)
-        if self.kv_fmt != "bf16":
-            vk_rm = ttnn.typecast(vk_rm, self.kvdt)
-        for g in range(self.nkv):
-            slab = ttnn.slice(vk_rm, [0, g, 0, 0], [1, g + 1, S, 2 * HD])
-            ttnn.experimental.deepseek_prefill.update_padded_kv_cache(
-                self.kv, slab, slot_idx=session, layer_idx=g, num_layers=self.nkv, kv_actual_global=start,
-                cluster_axis=self.kv_axis, valid_global=start + valid,
-            )
-        if start == 0:
-            self._pf_ks[session] = [k]
-            self._pf_vs[session] = [v]
-        else:
-            self._pf_ks[session].append(k)
-            self._pf_vs[session].append(v)
-        _t = _seg(self.dev, 'kv_slab_write', _t)
-
-        # 3. Compressed indexer keys via custom mean4_tile_dm + cached block RoPE + rotary_embedding_hf
-        pooled = pf.mean4_tile(self.dev, ki)
-        pooled = ttnn.rms_norm(pooled, weight=self.ikn, epsilon=1e-6)
-        bc, bs = self._const(("brope", start, S // CR), lambda: self._block_rope(start, S // CR))
-        pooled = pf.partial_rope_hf(pooled, bc, bs, rot=ROT)
-        ttnn.experimental.deepseek_prefill.update_padded_kv_cache(
-            self.kc, pooled, slot_idx=session, layer_idx=0, num_layers=1,
-            kv_actual_global=start // CR, cluster_axis=self.kv_axis,
-        )
-        _t = _seg(self.dev, 'indexer_keys', _t)
-
-        # 4 & 5. Indexer top-k + Dense SDPA (with optional PFL_QSA_SPLIT=1 sub-chunking for S > 2048!)
-        _t_att = _t
-        if len(self._pf_ks[session]) == 1:
-            K, V = k, v
-        else:
-            K = ttnn.concat(self._pf_ks[session], dim=2)
-            V = ttnn.concat(self._pf_vs[session], dim=2)
-        _t = _seg(self.dev, 'dense_prefix_kv', _t)
-
-        sdpa_pc, sdpa_ck = pf.sdpa_cfg_pf(self.dev)
-        B_sub = TOPB * CR  # 2048
-        if _os.environ.get("PFL_QSA_SPLIT", "0") == "1" and S > B_sub and (S % B_sub == 0):
-            o_parts = []
-            for off in range(0, S, B_sub):
-                st_sub = start + off
-                end_sub = st_sub + B_sub
-                nb_sub = end_sub // CR
-                q_sub = ttnn.slice(q, [0, 0, off, 0], [1, self.nh, off + B_sub, HD])
-                K_sub = K if end_sub == start + S else ttnn.slice(K, [0, 0, 0, 0], [1, self.nkv, end_sub, HD])
-                V_sub = V if end_sub == start + S else ttnn.slice(V, [0, 0, 0, 0], [1, self.nkv, end_sub, HD])
-                if nb_sub <= TOPB:
-                    o_sub = ttnn.transformer.scaled_dot_product_attention(
-                        q_sub, K_sub, V_sub, is_causal=True, scale=self.scale, program_config=sdpa_pc, compute_kernel_config=sdpa_ck,
-                    )
-                else:
-                    qi_sub = ttnn.slice(qi, [0, 0, off, 0], [1, IDXH, off + B_sub, IDXD])
-                    self._want_dev_blocks = True
-                    tb_sub = self._topk_blocks(qi_sub, session, st_sub, B_sub, nb_sub)
-                    self._want_dev_blocks = False
-                    mask_sub = pf.blk2mask(self.dev, tb_sub, st_sub, end_sub, topb=TOPB)
-                    o_sub = ttnn.transformer.scaled_dot_product_attention(
-                        q_sub, K_sub, V_sub, attn_mask=mask_sub, is_causal=False, scale=self.scale, program_config=sdpa_pc, compute_kernel_config=sdpa_ck,
-                    )
-                o_parts.append(o_sub)
-            o = ttnn.concat(o_parts, dim=2)
-        else:
-            nb_end = (start + S) // CR
-            is_causal = nb_end <= TOPB
-            if is_causal:
-                tb = None
-            else:
-                self._want_dev_blocks = True
-                tb = self._topk_blocks(qi, session, start, S, nb_end)
-                self._want_dev_blocks = False
-            _t = _seg(self.dev, 'indexer_topk_and_index', _t)
-
-            mask = None if is_causal else pf.blk2mask(self.dev, tb, start, start + S, topb=TOPB)
-            _t = _seg(self.dev, 'dense_mask_build', _t)
-
-            if is_causal:
-                o = ttnn.transformer.scaled_dot_product_attention(
-                    q, K, V, is_causal=True, scale=self.scale, program_config=sdpa_pc, compute_kernel_config=sdpa_ck,
-                )
-            else:
-                o = ttnn.transformer.scaled_dot_product_attention(
-                    q, K, V, attn_mask=mask, is_causal=False, scale=self.scale, program_config=sdpa_pc, compute_kernel_config=sdpa_ck,
-                )
-        _t = _seg(self.dev, 'dense_sdpa', _t)
-
-        o = ttnn.experimental.nlp_concat_heads(o)
-        o = ttnn.multiply(o, gate, input_tensor_b_activations=[ttnn.UnaryOpType.SIGMOID])
-        _t = _seg(self.dev, 'dense_gate', _t)
-
-        out = ttnn.matmul(
-            o, self.wo,
-            program_config=pf.cfg2d(self.dev, S, int(o.shape[-1]), int(self.wo.shape[-1]), bw=4),
-            compute_kernel_config=ck,
-        )
-        _t = _seg(self.dev, 'wo_out_proj', _t)
-        _seg(self.dev, 'attend_total', _t_att)
-
-        # 6. Fast decode window priming (zero full-chunk pad32 on full chunks)
-        self._prime_opt(k, v, ki, pooled, session, start, start + valid)
-        _t = _seg(self.dev, 'prime', _t)
-        self.pos[session] = start + valid
-        return out
-
-    def _prime_opt(self, k, v, ki, pooled, session, start, P):
-        S = int(k.shape[-2])
-        off = (P - P % 32) - start
-        if off == S:
-            z512 = self._zeros([1, 1, 32, 2 * HD])
-            for g in range(self.nkv):
-                ttnn.copy(z512, self.win[session * self.nkv + g])
-            if ATT_WIN:
-                ttnn.copy(self._zeros([1, self.nkv, 32, 2 * HD]), self.win2[session])
-        else:
-            take = min(32, S - off)
-            for g in range(self.nkv):
-                vg = ttnn.slice(v, [0, g, off, 0], [1, g + 1, off + take, HD])
-                kg = ttnn.slice(k, [0, g, off, 0], [1, g + 1, off + take, HD])
-                sl = ttnn.concat([vg, kg], dim=-1)
-                if take < 32:
-                    sl = ttnn.slice(self._pad32(sl), [0, 0, 0, 0], [1, 1, 32, 2 * HD])
-                ttnn.copy(sl, self.win[session * self.nkv + g])
-            self._win2_sync(session)
-
-        j0 = P // CR
-        offk = (j0 - j0 % 32) - start // CR
-        Sp = int(pooled.shape[-2])
-        z128 = self._zeros([1, 1, 32, IDXD])
-        if offk == Sp:
-            ttnn.copy(z128, self.kcw[session])
-        else:
-            take = min(32, Sp - offk)
-            sl = ttnn.slice(pooled, [0, 0, offk, 0], [1, 1, offk + take, IDXD])
-            if take < 32:
-                sl = ttnn.slice(self._pad32(sl), [0, 0, 0, 0], [1, 1, 32, IDXD])
-            ttnn.copy(sl, self.kcw[session])
-
-        rr = P % CR
-        o2 = P - rr - start
-        if o2 == S:
-            ttnn.copy(z128, self.ring[session])
-        else:
-            take = min(32, S - o2)
-            sl = ttnn.slice(ki, [0, 0, o2, 0], [1, 1, o2 + take, IDXD])
-            if take < 32:
-                sl = ttnn.slice(self._pad32(sl), [0, 0, 0, 0], [1, 1, 32, IDXD])
-            ttnn.copy(sl, self.ring[session])
 
     def _prefill_mask(self, idx_t, start, S, Lk, causal):
         """additive mask [1, 1, S, Lk] bf16: 0 where the row may attend, -1e9 elsewhere."""
@@ -1166,8 +974,6 @@ class QSAAttention:
         S = len(positions)
         key = (positions[0], S)
         if getattr(self, "_tp_key", None) != key:
-            if getattr(self, "_tp", None) is not None:
-                ttnn.deallocate(self._tp)
             pos = np.asarray(positions, np.int64)
             nb = (pos + 1) // CR
             tail = nb[:, None] * CR + np.arange(CR - 1)
@@ -1415,7 +1221,7 @@ class QSAAttention:
                 continue
             if sc is None:
                 qiR = ttnn.concat([qi, self._zeros([1, IDXH, 32 - R, IDXD])], dim=2)
-                sc = ttnn.experimental.indexer_score_dsa(qiR, self.kc, self._w(32), chunk_start_idx=(getattr(self, '_score_nb_override', None) or (self.nb + self.kpad - 32)),
+                sc = ttnn.experimental.indexer_score_dsa(qiR, self.kc, self._w(32), chunk_start_idx=self.nb + self.kpad - 32,
                                                           cache_batch_idx=session)
                 if sc.dtype != ttnn.bfloat16:
                     sc = ttnn.typecast(sc, ttnn.bfloat16)

@@ -93,14 +93,32 @@ FORCE_INLINE void zero_blk4_slot(uint32_t p_out, uint32_t s) {
     }
 }
 
+
+template <uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load_impl(uint32_t p_pt, uint32_t pt_addr) {
+    constexpr auto pt_a = TensorAccessorArgs<OFF>();
+    const auto pt_acc = TensorAccessor(pt_a, pt_addr, PT_B);
+    noc_async_read(pt_acc.get_noc_addr(0), p_pt, PT_B);
+    return reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pt);
+}
+template <uint32_t U, uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load(uint32_t p_pt, uint32_t pt_addr) {
+    if constexpr (U == 1u) {
+        return _pt_load_impl<OFF, PT_B>(p_pt, pt_addr);
+    }
+    return nullptr;
+}
+
 void kernel_main() {
     constexpr uint32_t ROLE     = get_compile_time_arg_val(0);
     constexpr uint32_t R        = get_compile_time_arg_val(1);
     constexpr uint32_t NKV      = get_compile_time_arg_val(2);
     constexpr uint32_t NB_MAX_4 = get_compile_time_arg_val(3);
     constexpr uint32_t N_CORES  = get_compile_time_arg_val(4);
+    constexpr uint32_t USE_PT   = get_compile_time_arg_val(5);
+    constexpr uint32_t PT_BYTES = get_compile_time_arg_val(6);
 
-    constexpr auto ks_a  = TensorAccessorArgs<5>();
+    constexpr auto ks_a  = TensorAccessorArgs<7>();
     constexpr auto vs_a  = TensorAccessorArgs<ks_a.next_compile_time_args_offset()>();
     constexpr auto bi_a  = TensorAccessorArgs<vs_a.next_compile_time_args_offset()>();
     constexpr auto ps_a  = TensorAccessorArgs<bi_a.next_compile_time_args_offset()>();
@@ -114,6 +132,7 @@ void kernel_main() {
     const uint32_t ps_addr = get_common_arg_val<uint32_t>(3);
     const uint32_t kg_addr = get_common_arg_val<uint32_t>(4);
     const uint32_t vg_addr = get_common_arg_val<uint32_t>(5);
+    const uint32_t pt_addr = (USE_PT == 1u) ? get_common_arg_val<uint32_t>(6) : 0u;
 
     // Separate CBs for DM0 (0, 1, 4) and DM1 (2, 3, 5)
     constexpr uint32_t cb_work  = (ROLE == 0u) ? 0u : 2u;
@@ -152,6 +171,17 @@ void kernel_main() {
     uint32_t bank = 0u;
     bool has_wr = false;
 
+    // Read pos_all [R] once per core (plus page_table if USE_PT==1)!
+    noc_async_read(ps_acc.get_noc_addr(0), p_pos, POS_PAGE);
+    const volatile tt_l1_ptr uint32_t* pt_ptr = nullptr;
+    if constexpr (USE_PT == 1u) {
+        constexpr uint32_t cb_pt = (ROLE == 0u) ? 6u : 7u;
+        pt_ptr = _pt_load<USE_PT, vg_a.next_compile_time_args_offset(), PT_BYTES>(get_write_ptr(cb_pt), pt_addr);
+    }
+    noc_async_read_barrier();
+    invalidate_l1_cache();
+    const volatile tt_l1_ptr uint32_t* pos_all = reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pos);
+
     for (uint32_t u = cid; u < TOTAL_U; u += N_CORES) {
         const uint32_t h     = (NKV == 1u) ? 0u : (u / PAGES_PER_ROW);
         const uint32_t p_loc = (NKV == 1u) ? u  : (u - h * PAGES_PER_ROW);
@@ -163,24 +193,21 @@ void kernel_main() {
             for (uint32_t r = 0; r < R; ++r) {
                 noc_async_read(bi_acc.get_noc_addr(r) + boff, p_blks + r * 64u, 64u);
             }
-        } else {
-            noc_async_read(ps_acc.get_noc_addr(0), p_pos, POS_PAGE);
-        }
-
-        // Reset 64-entry cache tags while metadata read is in flight (FREE!)
-        if constexpr (R > 1u) {
-            if (p_loc < 64u) {
+            // Reset 64-entry cache tags while metadata read is in flight (FREE!)
+            if constexpr (R > 1u) {
                 for (uint32_t i = 0; i < CACHE_N; ++i) c_tag[i] = 0xFFFFFFFFu;
             }
+            noc_async_read_barrier();
+            invalidate_l1_cache();
         }
-        noc_async_read_barrier();
-        invalidate_l1_cache();
 
         const uint32_t woff = (p_loc & 1u) * 8u;
-        const volatile tt_l1_ptr uint32_t* pos_all = reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pos);
 
         for (uint32_t r = 0; r < R; ++r) {
-            const uint32_t p_out = (bank == 0u) ? p_out0 : p_out1;
+            const uint32_t p_out    = (bank == 0u) ? p_out0 : p_out1;
+            const uint32_t p_r_cur  = pos_all[r];
+            const bool     is_short = (p_r_cur < 2048u);
+            const uint32_t b4_lim   = (p_r_cur >> 2) + 1u;
 
             if (p_loc < 64u) {
                 const uint32_t* row_blks = reinterpret_cast<const uint32_t*>(p_blks + r * 64u) + woff;
@@ -188,10 +215,13 @@ void kernel_main() {
                 if constexpr (R == 1u) {
                     bool valid[8];
                     for (uint32_t s = 0; s < 8u; ++s) {
-                        const uint32_t b4 = row_blks[s];
+                        const uint32_t b4 = is_short
+                            ? ((p_loc * 8u + s < b4_lim) ? (p_loc * 8u + s) : 0xFFFFFFFFu)
+                            : row_blks[s];
                         if (b4 < NB_MAX_4) {
                             valid[s] = true;
-                            noc_async_read(src_acc.get_noc_addr(h_off + b4), p_tmp + s * TB8, TB8);
+                            const uint32_t phys_b4 = (USE_PT == 1u) ? ((pt_ptr[b4 >> 8] << 8) | (b4 & 255u)) : b4;
+                            noc_async_read(src_acc.get_noc_addr(h_off + phys_b4), p_tmp + s * TB8, TB8);
                         } else {
                             valid[s] = false;
                         }
@@ -218,7 +248,9 @@ void kernel_main() {
 
                     // Pass 1: Identify all L1 cache hits first so misses never overwrite a live hit slot!
                     for (uint32_t s = 0; s < 8u; ++s) {
-                        const uint32_t b4 = row_blks[s];
+                        const uint32_t b4 = is_short
+                            ? ((p_loc * 8u + s < b4_lim) ? (p_loc * 8u + s) : 0xFFFFFFFFu)
+                            : row_blks[s];
                         b4s[s] = b4;
                         if (b4 >= NB_MAX_4) {
                             state[s] = 0u;
@@ -252,7 +284,9 @@ void kernel_main() {
                                 dst_buf = p_tmp + s * TB8;
                             }
                             src_ptr[s] = dst_buf;
-                            noc_async_read(src_acc.get_noc_addr(h_off + b4s[s]), dst_buf, TB8);
+                            const uint32_t b4v = b4s[s];
+                            const uint32_t phys_b4 = (USE_PT == 1u) ? ((pt_ptr[b4v >> 8] << 8) | (b4v & 255u)) : b4v;
+                            noc_async_read(src_acc.get_noc_addr(h_off + phys_b4), dst_buf, TB8);
                             n_miss++;
                         }
                     }
@@ -285,10 +319,12 @@ void kernel_main() {
             } else {
                 // Tail tile (p_loc == 64): read 1 blk4 record nb_r = (pos[r]+1)>>2 into slot s=0, zero rows 4..31!
                 const uint32_t p_r      = pos_all[r];
+                if (p_r < 2048u) continue;
                 const uint32_t tail_len = (p_r + 1u) & 3u;
                 const uint32_t b4       = (p_r + 1u) >> 2;
                 if (tail_len > 0u && b4 < NB_MAX_4) {
-                    noc_async_read(src_acc.get_noc_addr(h_off + b4), p_tmp, TB8);
+                    const uint32_t phys_b4 = (USE_PT == 1u) ? ((pt_ptr[b4 >> 8] << 8) | (b4 & 255u)) : b4;
+                    noc_async_read(src_acc.get_noc_addr(h_off + phys_b4), p_tmp, TB8);
                     // Zero all 8 output tiles (chunked <= 512 B = MEM_ZEROS_SIZE!) in parallel with reading the 1 blk4 record!
                     for (uint32_t d = 0; d < DHT; ++d) {
                         const uint32_t tb = p_out + d * TB8;

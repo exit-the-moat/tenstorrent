@@ -8,7 +8,6 @@
 #   6. moecomb: fused 110-core K=8 weighted gather-combine in fp32 DEST (ELWMUL+COL acc_to_dest=1) -> out [1, 1, C, H] TILE
 # Opt-in via PFL_MOE_FAST=1 (default OFF). Shares the exact same 18.14 GB bsfp4 BsPool as decode (0 extra weight DRAM).
 import os
-import q4_presets as _q4p; _q4p.apply_defaults()
 import sys
 import time
 import numpy as np
@@ -55,8 +54,13 @@ class PfgMoE:
     """Fast 1-card prefill routed-expert engine on bsfp4 BsPool (PFL_MOE_FAST=1)."""
 
     def __init__(self, model):
-        self.ep_n = ND if (ND > 1 and os.environ.get("PFL_EP2", "0") == "1") else 1
-        assert ND == 1 or self.ep_n == ND, "PFL_MOE_FAST requires ND == 1 or PFL_EP2=1"
+        pool0 = next((p for p in getattr(model, "pools", ()) if p is not None), None)
+        self.tp_moe = int(getattr(pool0, "tp_moe", 1))
+        if self.tp_moe > 1:
+            self.ep_n = 1
+        else:
+            self.ep_n = ND if (ND > 1 and os.environ.get("PFL_EP2", "0") == "1") else 1
+            assert ND == 1 or self.ep_n == ND, "PFL_MOE_FAST requires ND == 1, PFL_EP2=1, or tp_moe>1"
         import ink_bsdec as BD
         self.m = model
         self.mc = model.mc
@@ -78,9 +82,10 @@ class PfgMoE:
         self.native_src = os.environ.get("PFL_MOE_NATIVE_SRC", "bs").lower()
         self.native_drop_bs = os.environ.get("PFL_MOE_NATIVE_DROP_BS", "0") == "1"
         self.v5 = self.native_bf4 or (os.environ.get("PFL_MOE_V5", "0") == "1")
-        self.shfuse = self.v5 and (os.environ.get("PFL_MOE_SHFUSE", "0") == "1")
+        self.shfuse = self.v5 and (self.tp_moe == 1) and (os.environ.get("PFL_MOE_SHFUSE", "0") == "1")
         v4 = self.v5 or (os.environ.get("PFL_MOE_V4", "0") == "1")
-        self.ep_n = int(os.environ.get("CROUTE_EP_N", "2" if os.environ.get("PFL_EP2", "0") == "1" else str(self.ep_n)))
+        if self.tp_moe == 1:
+            self.ep_n = int(os.environ.get("CROUTE_EP_N", str(self.ep_n)))
         self.ep_card = int(os.environ.get("PFL_EP2_CARD", "0")) if self.ep_n > 1 else 0
         self.croute = v4 or (os.environ.get("PFL_MOE_CROUTE", "0") == "1") or (self.ep_n > 1)
         self.sp_route = (os.environ.get("PFL_MOE_SP_ROUTE", "0") == "1") and self.croute and (self.ep_n == 2)
@@ -986,8 +991,16 @@ class PfgMoE:
     def _run_pfg_gu_native(self, x_rm, gidx_dev, w_gu, w_meta, cnt_dev, nslot, C):
         KT, NT = w_meta.K // 32, w_meta.N // 32
         NP = NT // 2
-        dt_gu, _ = self._native_dtypes()
-        wtb_gu, pt_gu = (576, 8) if dt_gu == ttnn.bfloat4_b else (1088, 4)
+        _gu_pgb = int(w_gu.shape[-1])
+        if _gu_pgb == 4608:
+            dt_gu, wtb_gu, pt_gu = ttnn.bfloat4_b, 576, 8
+        elif _gu_pgb == 4352:
+            dt_gu, wtb_gu, pt_gu = ttnn.bfloat8_b, 1088, 4
+        elif _gu_pgb == 2304:
+            dt_gu, wtb_gu, pt_gu = ttnn.bfloat4_b, 576, 4
+        else:
+            dt_gu, _ = self._native_dtypes()
+            wtb_gu, pt_gu = (576, 8) if dt_gu == ttnn.bfloat4_b else (1088, 4)
         gt_blk = 64 if dt_gu == ttnn.bfloat4_b else 32
         cmax = int(os.environ.get("PFL_GU_NAT_CMAX", "12"))
         pg_env = os.environ.get("PFL_GU_NAT_PG", "")
@@ -995,6 +1008,7 @@ class PfgMoE:
             pg_hot, pg_mid, pg_tail, hot_c, tail_n = [int(v) for v in pg_env.split(",")]
         else:
             pg_hot, pg_mid, pg_tail, hot_c, tail_n = (8, 8, 4, 10, 28) if C <= 2048 else (8, 16, 4, 12, 28)
+        pg_hot, pg_mid, pg_tail = min(pg_hot, NP), min(pg_mid, NP), min(pg_tail, NP)
         out = ttnn.allocate_tensor_on_device(
             ttnn.Shape([1, nslot, 32, NP * 32]), ttnn.bfloat8_b, ttnn.TILE_LAYOUT, self.mesh, ttnn.DRAM_MEMORY_CONFIG
         )
@@ -1031,8 +1045,16 @@ class PfgMoE:
 
     def _run_pfg_dn_native(self, mid, w_dn, w_meta, cnt_dev, nslot, C):
         KT, NT = w_meta.K // 32, w_meta.N // 32
-        _, dt_dn = self._native_dtypes()
-        wtb_dn, pt_dn = (576, 8) if dt_dn == ttnn.bfloat4_b else (1088, 4)
+        _dn_pgb = int(w_dn.shape[-1])
+        if _dn_pgb == 4352:
+            dt_dn, wtb_dn, pt_dn = ttnn.bfloat8_b, 1088, 4
+        elif _dn_pgb == 4608:
+            dt_dn, wtb_dn, pt_dn = ttnn.bfloat4_b, 576, 8
+        elif _dn_pgb == 2304:
+            dt_dn, wtb_dn, pt_dn = ttnn.bfloat4_b, 576, 4
+        else:
+            _, dt_dn = self._native_dtypes()
+            wtb_dn, pt_dn = (576, min(8, KT)) if dt_dn == ttnn.bfloat4_b else (1088, 4)
         sw = int(os.environ.get("PFL_DN_NAT_SW", "8"))
         cmax = int(os.environ.get("PFL_DN_NAT_CMAX", "14"))
         wd_n = os.environ.get("PFL_DN_NAT_WD", "2")
@@ -1048,7 +1070,7 @@ class PfgMoE:
             dfs.append(("PFG_TOPO_RTA", "1"))
         if self.fid == "HiFi2":
             dfs.append(("PFG_HIFI2", "1"))
-        cb_key = ("dn_nat", dt_dn, KT, sw, cmax, rowb)
+        cb_key = ("dn_nat", dt_dn, pt_dn, KT, sw, cmax, rowb)
         cbs = self._cb_cache.get(cb_key)
         if cbs is None:
             cnt_bytes = (E + 32) * 4
@@ -1097,7 +1119,10 @@ class PfgMoE:
         return w
 
     def _run_rf_mm(self, xm, w_rf, C):
-        from fl_gdn_turbo import cfg2d_turbo
+        try:
+            from fl_gdn_turbo import cfg2d_turbo
+        except ImportError:
+            from fl_qsa_turbo import cfg2d_turbo
         fid_n = os.environ.get("PFL_RF_FID", "HiFi2")
         fp32 = os.environ.get("PFL_RF_FP32", "1") == "1"
         ck_k = (fid_n, fp32)
@@ -1536,8 +1561,9 @@ class PfgMoE:
                 self._t("gather", t0)
                 t0 = time.time()
             from types import SimpleNamespace as _SNS
-            gu_meta = getattr(pool, "gu", _SNS(K=H, N=2 * I))
-            dn_meta = getattr(pool, "dn", _SNS(K=I, N=H))
+            I_loc = I // getattr(pool, "tp_moe", 1)
+            gu_meta = getattr(pool, "gu", _SNS(K=H, N=2 * I_loc))
+            dn_meta = getattr(pool, "dn", _SNS(K=I_loc, N=H))
             mid = self._run_pfg_gu_native(x_rm, gidx_dev, w_gu_n, gu_meta, cnt_dev, nslot, C)
             ttnn.deallocate(x_rm)
             ttnn.deallocate(gidx_dev)

@@ -149,6 +149,22 @@ static inline uint16_t compact_fast(
     return cut_key;
 }
 
+
+template <uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load_impl(uint32_t p_pt, uint32_t pt_addr) {
+    constexpr auto pt_a = TensorAccessorArgs<OFF>();
+    const auto pt_acc = TensorAccessor(pt_a, pt_addr, PT_B);
+    noc_async_read(pt_acc.get_noc_addr(0), p_pt, PT_B);
+    return reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pt);
+}
+template <uint32_t U, uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load(uint32_t p_pt, uint32_t pt_addr) {
+    if constexpr (U == 1u) {
+        return _pt_load_impl<OFF, PT_B>(p_pt, pt_addr);
+    }
+    return nullptr;
+}
+
 void kernel_main() {
     constexpr uint32_t ROLE     = get_compile_time_arg_val(0);
     constexpr uint32_t N_WAVES  = get_compile_time_arg_val(1);
@@ -160,7 +176,9 @@ void kernel_main() {
     constexpr uint32_t PB_K    = 4352u;
     constexpr uint32_t NC      = 110u;
 
-    constexpr auto q_a    = TensorAccessorArgs<4>();
+    constexpr uint32_t USE_PT   = get_compile_time_arg_val(4);
+    constexpr uint32_t PT_BYTES = get_compile_time_arg_val(5);
+    constexpr auto q_a    = TensorAccessorArgs<6>();
     constexpr auto k_a    = TensorAccessorArgs<q_a.next_compile_time_args_offset()>();
     constexpr auto eye_a  = TensorAccessorArgs<k_a.next_compile_time_args_offset()>();
     constexpr auto out_a  = TensorAccessorArgs<eye_a.next_compile_time_args_offset()>();
@@ -174,6 +192,7 @@ void kernel_main() {
     const uint32_t S_T       = get_common_arg_val<uint32_t>(5);
     const uint32_t nb_end    = get_common_arg_val<uint32_t>(6);
     const uint32_t card_addr = get_common_arg_val<uint32_t>(7);
+    const uint32_t pt_addr   = (USE_PT == 1u) ? get_common_arg_val<uint32_t>(8) : 0u;
 
     const uint32_t cid    = get_arg_val<uint32_t>(0);
     const uint32_t x      = get_arg_val<uint32_t>(1);
@@ -196,7 +215,14 @@ void kernel_main() {
 
         ceye.reserve_back(1);
         noc_async_read(eyeT.get_noc_addr(0), ceye.get_write_ptr(), TB_BF8);
+        const volatile tt_l1_ptr uint32_t* pt_ptr = nullptr;
+        if constexpr (USE_PT == 1u) {
+            CircularBuffer cpt(7);
+            cpt.reserve_back(1);
+            pt_ptr = _pt_load<USE_PT, card_a.next_compile_time_args_offset(), PT_BYTES>(cpt.get_write_ptr(), pt_addr);
+        }
         noc_async_read_barrier();
+        if constexpr (USE_PT == 1u) invalidate_l1_cache();
         ceye.push_back(1);
 
         cval.reserve_back(1);
@@ -277,8 +303,10 @@ void kernel_main() {
                 if (is_ldr) {
                     const uint32_t bt0 = cp << 1;
                     const uint32_t bt1 = (bt0 + 1u < Ct_max) ? (bt0 + 1u) : bt0;
-                    noc_async_read(kT.get_noc_addr(bt0), k_l1,        PB_K);
-                    noc_async_read(kT.get_noc_addr(bt1), k_l1 + PB_K, PB_K);
+                    const uint32_t phys_bt0 = (USE_PT == 1u) ? ((pt_ptr[bt0 >> 3] << 3) | (bt0 & 7u)) : bt0;
+                    const uint32_t phys_bt1 = (USE_PT == 1u) ? ((pt_ptr[bt1 >> 3] << 3) | (bt1 & 7u)) : bt1;
+                    noc_async_read(kT.get_noc_addr(phys_bt0), k_l1,        PB_K);
+                    noc_async_read(kT.get_noc_addr(phys_bt1), k_l1 + PB_K, PB_K);
                     noc_async_read_barrier();
 
                     volatile tt_l1_ptr uint32_t* rdy_p = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(sem_rdy_id));

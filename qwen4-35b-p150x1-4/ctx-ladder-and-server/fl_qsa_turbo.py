@@ -677,7 +677,8 @@ def _all_gather_idx_tb(qsa, tb_half):
     if ag_fn is not None:
         return ag_fn(tb_half)
     mc = getattr(qsa, "_mc", None)
-    nlinks = int(os.environ.get("PFL_QSA_IDX_AG_LINKS", os.environ.get("PFL_CCL_LINKS", "4")))
+    _def_links = str(mc._ccl_links()) if (mc is not None and hasattr(mc, "_ccl_links")) else os.environ.get("Q4_DF2_CCL_LINKS", "4")
+    nlinks = int(os.environ.get("PFL_QSA_IDX_AG_LINKS", os.environ.get("PFL_CCL_LINKS", _def_links)))
     if mc is not None and getattr(mc, "ccl", None) is not None:
         ag_kw = {}
         nw = int(os.environ.get("PFL_AG_NW", "0"))
@@ -1006,7 +1007,8 @@ def prefill_turbo(qsa, x, session, start, valid, cos, sin):
     if os.environ.get("Q4_QSA_SPARSE_BF8", "0") == "1" or getattr(qsa, "_sbf8_ext_kv", None) is not None:
         from fl_qsa_prefill_sparse_bf8 import ensure_qsa_sparse_kv, kv_write_bf8
         _skc, _svc, _st32 = ensure_qsa_sparse_kv(qsa, session=session)
-        kv_write_bf8(dev, k, v, _skc, _svc, start=start, mode_tile32=_st32)
+        _pt_dev = getattr(qsa, "_sbf8_ext_pt", None)
+        kv_write_bf8(dev, k, v, _skc, _svc, start=start, mode_tile32=_st32, page_table=_pt_dev)
 
     _dmax = int(os.environ.get("PFL_DENSE_MAX_LK", "1000000000"))
     _keep_dense_kv = (start + S < _dmax)
@@ -1022,7 +1024,10 @@ def prefill_turbo(qsa, x, session, start, valid, cos, sin):
         qsa._pf_vs[session] = [v]
 
     # 3. 64-core fused FPU mean4 + RMSNorm(ikn) + block RoPE -> direct self.kc or shared kc_chunk + IdxStoreBF8
-    bc, bs = qsa._const(("brope", start, S // CR), lambda: qsa._block_rope(start, S // CR))
+    if start == 0:
+        bc, bs = qsa._const(("brope", start, S // CR), lambda: qsa._block_rope(start, S // CR))
+    else:
+        bc, bs = qsa._block_rope(start, S // CR)
     _lb = getattr(qsa, "_long_bf8", None)
     _kc_chunk = None
     if _lb is not None and _lb.idx_store is not None:
@@ -1035,6 +1040,9 @@ def prefill_turbo(qsa, x, session, start, valid, cos, sin):
         qsa_idx_k_prep(qsa, f, bc, bs, session, start)
         _kc_for_chunk0 = qsa.kc
         _sess_for_chunk0 = session
+    if start != 0:
+        ttnn.deallocate(bc)
+        ttnn.deallocate(bs)
 
     # 4. Prefix K, V (bf8_b)
     if len(qsa._pf_ks[session]) == 1:
@@ -1258,7 +1266,8 @@ def prefill_turbo_sparse(qsa, x, session, start, valid, cos, sin):
     if use_sbf8:
         from fl_qsa_prefill_sparse_bf8 import ensure_qsa_sparse_kv, kv_write_bf8, prefill_sparse_qsa_bf8, qsa_sparse_bf8_cfg
         _skc, _svc, _st32 = ensure_qsa_sparse_kv(qsa, session=session)
-        kv_write_bf8(dev, k, v, _skc, _svc, start=start, mode_tile32=_st32)
+        _pt_dev = getattr(qsa, "_sbf8_ext_pt", None)
+        kv_write_bf8(dev, k, v, _skc, _svc, start=start, mode_tile32=_st32, page_table=_pt_dev)
     ttnn.deallocate(k)
     ttnn.deallocate(v)
     q_full = q_list[0]  # [1, nh, S, 256] bf8_b TILE
@@ -1287,7 +1296,7 @@ def prefill_turbo_sparse(qsa, x, session, start, valid, cos, sin):
         if _lb is not None and _lb.idx_store is not None:
             # Card 1 Kernel B: 110c 1-pass bf8 indexer + SFPU bitmask Top-512 (0 MB score scratch, SP2 on ND=2!)
             nd_dev = dev.get_num_devices() if hasattr(dev, "get_num_devices") else 1
-            use_sp2 = (nd_dev == 2) and (S % 64 == 0) and (os.environ.get("Q4_LONG_IDX_SP2", "1") == "1")
+            use_sp2 = (nd_dev == 2) and (S % 64 == 0) and (os.environ.get("Q4_LONG_IDX_SP2", "0") == "1")
             if use_sp2:
                 tb_half = _lb.idx_mod.idx_topk_prefill(
                     dev, qi, _lb.idx_store, start_pos=start, nb_end=nb_end,
@@ -1335,7 +1344,7 @@ def prefill_turbo_sparse(qsa, x, session, start, valid, cos, sin):
         _, _sfid, _saprx = qsa_sparse_bf8_cfg()
         o_cat = prefill_sparse_qsa_bf8(
             dev, q_full, _skc, _svc, tb_all, start=start, nh=qsa.nh, nkv=qsa.nkv,
-            mode_tile32=_st32, math_fidelity=_sfid, exp_approx=_saprx,
+            mode_tile32=_st32, math_fidelity=_sfid, exp_approx=_saprx, page_table=_pt_dev,
         )
         ttnn.deallocate(tb_all)
         ttnn.deallocate(q_full)

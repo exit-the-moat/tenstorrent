@@ -5,7 +5,6 @@
 # Expert tiers come later (slot pool on the cards); here every routed expert is computed by the CPU from the
 # page cache of the NVMe store, which is the "first correct token" baseline.
 import json, math, os, struct, time
-import q4_presets as _q4p; _q4p.apply_defaults()
 from pathlib import Path
 import numpy as np
 import torch
@@ -488,12 +487,54 @@ class HostPLE:
             ids[hd] = (mix3 % vs[hd]) + off[hd]
         return ids
 
+    def _embed_c_ram_u16(self, tokens, out_u16):
+        self._ensure_c_ple()
+        n = len(tokens)
+        h = self.hist
+        nh = len(h)
+        if not hasattr(self, "_f_last_eos") or self._f_seen > nh:
+            le = -1
+            for i_h in range(nh - 1, -1, -1):
+                if h[i_h] == EOS:
+                    le = i_h
+                    break
+            self._f_last_eos = le
+            self._f_seen = nh
+        else:
+            for i_h in range(self._f_seen, nh):
+                if h[i_h] == EOS:
+                    self._f_last_eos = i_h
+            self._f_seen = nh
+        seg = self._f_last_eos + 1
+        t1_i = h[nh - 1] if (nh - 1) >= seg else EOS
+        t2_i = h[nh - 2] if (nh - 2) >= seg else EOS
+        tok_arr = getattr(self, "_c_tok_arr", None)
+        if tok_arr is None or tok_arr.size < n:
+            tok_arr = self._c_tok_arr = np.empty(max(32, n), dtype=np.int64)
+        for idx_t, tk_v in enumerate(tokens):
+            iv = int(tk_v)
+            tok_arr[idx_t] = iv
+            h.append(iv)
+            if iv == EOS:
+                self._f_last_eos = nh + idx_t
+        self._f_seen = len(h)
+        self._c_ple.ple_mmap_gather_u16(
+            n, tok_arr.ctypes.data, t1_i, t2_i,
+            self._c_mult.ctypes.data, self._c_vs.ctypes.data, self._c_off.ctypes.data,
+            self._c_ptrs.ctypes.data, self._c_fds.ctypes.data, self._c_bases.ctypes.data,
+            self._n_ram_shards, self.rows, self._rb,
+            self._lut_u16.ctypes.data, out_u16.ctypes.data, 1,
+        )
+
     def embed_into_u16(self, token, out_u16):
         """Q4_PLE_OVL: decode single-token PLE embedding directly into pre-allocated uint16 (bf16 bit) buffer
         [1, 1, 1, H] (4 KB), zero allocations, bit-identical to embed_rows_batch([token]).to(torch.bfloat16)."""
         if not self.fp8:
             er = self.embed_rows_batch([token]).reshape(-1).to(torch.bfloat16)
             out_u16.reshape(-1)[:] = er.view(torch.uint16).numpy()
+            return
+        if os.environ.get("Q4_PLE_RAM_CACHE", "0") == "1":
+            self._embed_c_ram_u16([int(token)], out_u16)
             return
         if not hasattr(self, "_lut_u16"):
             bf = (torch.arange(256, dtype=torch.uint8).view(torch.float8_e4m3fn).float() * self.scale).to(torch.bfloat16)
@@ -513,6 +554,57 @@ class HostPLE:
             raw[i] = np.frombuffer(os.pread(fd, rb, o), np.uint8)
         np.take(self._lut_u16, raw, out=out_u16.reshape(16, rb))
 
+    def warm_ram_cache(self, keep_free_mb=None):
+        """Q4_PLE_RAM_CACHE=1: sequentially pre-fault HostPLE mmap shards into RAM page cache keeping MemAvailable >= keep_free_mb."""
+        if not self.fp8 or getattr(self, "_ram_warmed", False):
+            return
+        if keep_free_mb is None:
+            keep_free_mb = int(os.environ.get("Q4_PLE_RAM_KEEP_MB", "6144"))
+        self._ensure_c_ple()
+        avail_kb = 0
+        with open("/proc/meminfo") as f:
+            for ln in f:
+                if ln.startswith("MemAvailable:"):
+                    avail_kb = int(ln.split()[1])
+                    break
+        avail_mb = avail_kb // 1024
+        sh_mb = max(1, self.maps[0].nbytes // (1024 * 1024))
+        n_want = max(0, min(len(self.maps), (avail_mb - keep_free_mb) // sh_mb))
+        sink = np.zeros(1, dtype=np.uint64)
+        for i in range(n_want):
+            self._c_ple.ple_prefault_shard(self.maps[i].ctypes.data, self.maps[i].nbytes, sink.ctypes.data)
+        self._n_ram_shards = n_want
+        self._ram_warmed = True
+        print(f"[LEVER PLE_RAM_CACHE active] pre-faulted {n_want}/{len(self.maps)} PLE shards ({n_want*sh_mb/1024:.2f} GB, MemAvail={avail_mb/1024:.1f} GB)", flush=True)
+
+    def _ensure_c_ple(self):
+        if hasattr(self, "_c_ple"):
+            return
+        import ctypes
+        so_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libple_fast.so")
+        lib = ctypes.CDLL(so_p)
+        lib.ple_pool_init(8)
+        lib.ple_mmap_gather_u16.argtypes = [
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int64, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+        ]
+        lib.ple_prefault_shard.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+        if not hasattr(self, "_lut_u16"):
+            bf = (torch.arange(256, dtype=torch.uint8).view(torch.float8_e4m3fn).float() * self.scale).to(torch.bfloat16)
+            self._lut_u16 = bf.view(torch.uint16).numpy().copy()
+            self._rb = self.maps[0].shape[1] * self.maps[0].itemsize
+        self._c_mult = np.array([int(x) & 0xFFFFFFFFFFFFFFFF for x in self.mult[:3].tolist()], dtype=np.uint64)
+        self._c_vs = np.array([int(x) for x in self.vs.tolist()], dtype=np.int64)
+        self._c_off = np.array([int(x) for x in self.off.tolist()], dtype=np.int64)
+        self._c_ptrs = np.array([m.ctypes.data for m in self.maps], dtype=np.uint64)
+        self._c_fds = np.array([fd for fd, _ in self.shard_io], dtype=np.int32)
+        self._c_bases = np.array([b for _, b in self.shard_io], dtype=np.int64)
+        self._n_ram_shards = getattr(self, "_n_ram_shards", 0)
+        self._c_ple = lib
+
     def embed_batch_into_u16(self, tokens, out_u16):
         """Q4_DF2_PLE_FAST=1: zero-alloc batched n-gram PLE decode directly into pre-allocated uint16 (bf16 bit)
         buffer [1, 1, R, H] via batched fadvise(WILLNEED) + memmap + u16 LUT. Bit-identical to
@@ -521,6 +613,9 @@ class HostPLE:
         if not self.fp8:
             er = self.embed_rows_batch(tokens).to(torch.bfloat16)
             out_u16.reshape(-1)[:] = er.view(torch.uint16).reshape(-1).numpy()
+            return
+        if os.environ.get("Q4_PLE_RAM_CACHE", "0") == "1":
+            self._embed_c_ram_u16(tokens, out_u16)
             return
         if not hasattr(self, "_lut_u16"):
             bf = (torch.arange(256, dtype=torch.uint8).view(torch.float8_e4m3fn).float() * self.scale).to(torch.bfloat16)

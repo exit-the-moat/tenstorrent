@@ -2,7 +2,6 @@
 # ple_gate_pf + ple_conv_pf with L1 NOC DMA shifts & cached RuntimeArgs).
 import math
 import os
-import q4_presets as _q4p; _q4p.apply_defaults()
 import struct
 from pathlib import Path
 import torch

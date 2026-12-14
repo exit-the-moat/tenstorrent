@@ -27,6 +27,87 @@ ENABLED = os.environ.get("FLASH_MMCFG", "1") == "1"
 # speculative verify (2 rows) sets 32, its 2-row matmuls otherwise fall back to the slow auto configs
 ROWS = int(os.environ.get("FLASH_MMCFG_ROWS", "32"))
 _cache = {}
+PFL_MM2D = os.environ.get("PFL_MM2D", "0") == "1"
+PFL_MM2D_FID = os.environ.get("PFL_MM2D_FID", "HiFi2")
+_cache2d = {}
+_ck2d = {}
+if PFL_MM2D:
+    print(f"[LEVER PFL_MM2D active] 2D-mcast prefill matmuls fid={PFL_MM2D_FID}", flush=True)
+
+
+def _pf_ck(dev):
+    key = (id(dev), PFL_MM2D_FID)
+    if key not in _ck2d:
+        fid = getattr(ttnn.MathFidelity, PFL_MM2D_FID)
+        _ck2d[key] = ttnn.init_device_compute_kernel_config(
+            dev.arch(), math_fidelity=fid, math_approx_mode=False,
+            fp32_dest_acc_en=False, packer_l1_acc=True,
+        )
+    return _ck2d[key]
+
+
+def cfg2d(dev, m, k, n):
+    key = (id(dev), m, k, n)
+    if key in _cache2d:
+        return _cache2d[key]
+    g = dev.compute_with_storage_grid_size()
+    gx, gy = g.x, g.y
+    mt, kt, nt = m // 32, k // 32, n // 32
+    pcm = (mt + gy - 1) // gy
+    pcn = (nt + gx - 1) // gx
+    obh, obw = pcm, pcn
+    if obh * obw > 220:
+        best = None
+        for g in range(min(gy, mt), 0, -1):
+            p = (mt + g - 1) // g
+            hs = [d for d in range(1, p + 1) if p % d == 0 and d * pcn <= 220]
+            if hs and max(hs) >= 4:
+                best = (g, p, max(hs))
+                break
+        if best is not None:
+            gy, pcm, obh = best
+        else:
+            obh = max(d for d in range(1, pcm + 1) if pcm % d == 0 and d * pcn <= 220) if any(pcm % d == 0 and d * pcn <= 220 for d in range(1, pcm + 1)) else 1
+            if obh * obw > 220:
+                obw = max(d for d in range(1, pcn + 1) if pcn % d == 0 and obh * d <= 220)
+    sh, sw = 1, 1
+    for h_ in (4, 2, 1):
+        if obh % h_ == 0:
+            for w_ in (4, 2, 1):
+                if obw % w_ == 0 and h_ * w_ <= 4:
+                    sh, sw = h_, w_
+                    break
+            break
+    # Keep double-buffered in0 + in1 + out CBs well under 1.2 MB L1
+    max_bw = 8 if (obh + obw) <= 36 else 4
+    bw = min(max_bw, kt)
+    while bw > 1 and (kt % bw or (2 * bw * (obh + obw) + 2 * obh * obw) * 2048 > 1150000):
+        bw -= 1
+    pc = ttnn.MatmulMultiCoreReuseMultiCastProgramConfig(
+        compute_with_storage_grid_size=ttnn.CoreCoord(gx, gy),
+        in0_block_w=bw, out_subblock_h=sh, out_subblock_w=sw,
+        out_block_h=obh, out_block_w=obw, per_core_M=pcm, per_core_N=pcn,
+        transpose_mcast=False, fused_activation=None,
+    )
+    _cache2d[key] = pc
+    return pc
+
+
+def _maybe_2d(x, w, kw, transpose_b=False):
+    if not PFL_MM2D or "program_config" in kw:
+        return
+    ws, xs = tuple(w.shape), tuple(x.shape)
+    if len(ws) == 4 and ws[0] == 1 and ws[1] == 1:
+        ws = ws[2:]
+    if len(ws) != 2 or not all(d == 1 for d in xs[:-2]):
+        return
+    m, k = xs[-2], xs[-1]
+    wk, wn = (ws[1], ws[0]) if transpose_b else (ws[0], ws[1])
+    if wk != k or m < 128 or (m % 32) or (k % 32) or (wn % 32):
+        return
+    dev = x.device()
+    kw["program_config"] = cfg2d(dev, m, k, wn)
+    kw["compute_kernel_config"] = _pf_ck(dev)
 
 
 def cfg1d(dev, n, k, bw=None):
@@ -66,6 +147,8 @@ def mm(x, w, **kw):
         xs = tuple(x.shape)
         if len(ws) == 2 and xs[-2] <= ROWS and all(d == 1 for d in xs[:-2]) and (ws[0], ws[1]) in BEST_BW:
             kw["program_config"] = cfg1d(x.device(), ws[1], ws[0])
+        else:
+            _maybe_2d(x, w, kw, transpose_b=kw.get("transpose_b", False))
     return ttnn.matmul(x, w, **kw)
 
 
@@ -82,9 +165,11 @@ class _Proxy:
         ws, xs = tuple(w.shape), tuple(x.shape)
         if len(ws) == 4 and ws[0] == 1 and ws[1] == 1:
             ws = ws[2:]
-        if ENABLED and "program_config" not in kw and len(ws) == 2 and xs[-2] <= ROWS and all(d == 1 for d in xs[:-2]) \
-                and (ws[0], ws[1]) in BEST_BW:
-            kw["program_config"] = cfg1d(x.device(), ws[1], ws[0])
+        if ENABLED and "program_config" not in kw:
+            if len(ws) == 2 and xs[-2] <= ROWS and all(d == 1 for d in xs[:-2]) and (ws[0], ws[1]) in BEST_BW:
+                kw["program_config"] = cfg1d(x.device(), ws[1], ws[0])
+            else:
+                _maybe_2d(x, w, kw, transpose_b=kw.get("transpose_b", False))
         return ttnn.linear(x, w, **kw)
 
     @staticmethod

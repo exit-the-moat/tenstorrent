@@ -71,7 +71,7 @@ def alloc_kv_tile32_bf8(dev, nkv, max_tokens):
     return k_c, v_c
 
 
-def kv_write_bf8(dev, k_tile, v_tile, k_cache, v_cache, start, mode_tile32=False):
+def kv_write_bf8(dev, k_tile, v_tile, k_cache, v_cache, start, mode_tile32=False, page_table=None):
     """110-core dual-RISC (BRISC=K, NCRISC=V) KV cache append at global token offset `start` (multiple of 32).
     k_tile, v_tile: [1, nkv, S, 256] bfloat8_b TILE.
     """
@@ -85,17 +85,27 @@ def kv_write_bf8(dev, k_tile, v_tile, k_cache, v_cache, start, mode_tile32=False
     crs, cores, ncores = _grid_all(dev)
     kpath = os.path.join(_KDIR, "qsa_kv_pack_blk4_dm.cpp")
 
+    use_pt = 1 if page_table is not None else 0
+    pt_bytes = int(page_table.shape[-1]) * 4 if page_table is not None else 0
+
     cbs = [
         _cb_raw(0, 8 * 1088, 1088, crs),  # BRISC in (8 bf8 tiles)
         _cb_raw(1, 8 * 1088, 1088, crs),  # BRISC out (8 blk4 records)
         _cb_raw(2, 8 * 1088, 1088, crs),  # NCRISC in
         _cb_raw(3, 8 * 1088, 1088, crs),  # NCRISC out
     ]
+    if page_table is not None:
+        cbs.append(_cb_raw(4, pt_bytes, pt_bytes, crs, fmt=ttnn.uint32))
+        cbs.append(_cb_raw(5, pt_bytes, pt_bytes, crs, fmt=ttnn.uint32))
 
     rt_args = [[core, [cid, ncores]] for cid, core in enumerate(cores)]
 
-    ct_k = [1 if mode_tile32 else 0, nkv, nb_max, 0, 1] + list(ttnn.TensorAccessorArgs(k_tile).get_compile_time_args()) + list(ttnn.TensorAccessorArgs(k_cache).get_compile_time_args())
-    ct_v = [1 if mode_tile32 else 0, nkv, nb_max, 2, 3] + list(ttnn.TensorAccessorArgs(v_tile).get_compile_time_args()) + list(ttnn.TensorAccessorArgs(v_cache).get_compile_time_args())
+    pt_ta = list(ttnn.TensorAccessorArgs(page_table).get_compile_time_args()) if page_table is not None else []
+    ct_k = [1 if mode_tile32 else 0, nkv, nb_max, 0, 1, use_pt, pt_bytes, 4] + list(ttnn.TensorAccessorArgs(k_tile).get_compile_time_args()) + list(ttnn.TensorAccessorArgs(k_cache).get_compile_time_args()) + pt_ta
+    ct_v = [1 if mode_tile32 else 0, nkv, nb_max, 2, 3, use_pt, pt_bytes, 5] + list(ttnn.TensorAccessorArgs(v_tile).get_compile_time_args()) + list(ttnn.TensorAccessorArgs(v_cache).get_compile_time_args()) + pt_ta
+
+    cra_k = [k_tile.buffer_address(), k_cache.buffer_address(), S_tiles, start_t] + ([page_table.buffer_address()] if page_table is not None else [])
+    cra_v = [v_tile.buffer_address(), v_cache.buffer_address(), S_tiles, start_t] + ([page_table.buffer_address()] if page_table is not None else [])
 
     kd_k = ttnn.KernelDescriptor(
         kernel_source=kpath,
@@ -103,7 +113,7 @@ def kv_write_bf8(dev, k_tile, v_tile, k_cache, v_cache, start, mode_tile32=False
         core_ranges=crs,
         compile_time_args=ct_k,
         runtime_args=rt_args,
-        common_runtime_args=[k_tile.buffer_address(), k_cache.buffer_address(), S_tiles, start_t],
+        common_runtime_args=cra_k,
         config=ttnn.ReaderConfigDescriptor(),
     )
     kd_v = ttnn.KernelDescriptor(
@@ -112,13 +122,13 @@ def kv_write_bf8(dev, k_tile, v_tile, k_cache, v_cache, start, mode_tile32=False
         core_ranges=crs,
         compile_time_args=ct_v,
         runtime_args=rt_args,
-        common_runtime_args=[v_tile.buffer_address(), v_cache.buffer_address(), S_tiles, start_t],
+        common_runtime_args=cra_v,
         config=ttnn.WriterConfigDescriptor(),
     )
 
     prog = ttnn.ProgramDescriptor(kernels=[kd_k, kd_v], semaphores=[], cbs=cbs)
-    # Use dummy output or pass caches in io_tensors (k_cache/v_cache mutated in-place!)
-    ttnn.generic_op([k_tile, v_tile, k_cache, v_cache], prog)
+    io = [k_tile, v_tile, k_cache, v_cache] + ([page_table] if page_table is not None else [])
+    ttnn.generic_op(io, prog)
 
 
 def get_dedup_scratch(dev, S, mode_tile32=False, max_chunks=None):
@@ -149,7 +159,7 @@ def clear_dedup_scratch():
     _SCRATCH_CACHE.clear()
 
 
-def qsa_tile_dedup(dev, tb, start, mode_tile32=False, scratch=None):
+def qsa_tile_dedup(dev, tb, start, mode_tile32=False, scratch=None, page_table=None):
     """Stage 1: On-card QG=32 tile dedup + exact 32-bit query bitmask builder.
     tb: [1, 1, S, TOPB] uint32 ROW_MAJOR DRAM (or [S, TOPB]).
     Returns (meta, counts, max_chunks).
@@ -167,18 +177,22 @@ def qsa_tile_dedup(dev, tb, start, mode_tile32=False, scratch=None):
     crs, cores, ncores = _grid_all(dev)
     kpath = os.path.join(_KDIR, "qsa_tile_dedup_dm.cpp")
 
+    use_pt = 1 if page_table is not None else 0
+    pt_bytes = int(page_table.shape[-1]) * 4 if page_table is not None else 0
     ta = (
         list(ttnn.TensorAccessorArgs(tb).get_compile_time_args())
         + list(ttnn.TensorAccessorArgs(meta).get_compile_time_args())
         + list(ttnn.TensorAccessorArgs(counts).get_compile_time_args())
+        + (list(ttnn.TensorAccessorArgs(page_table).get_compile_time_args()) if page_table is not None else [])
     )
     common_args = [tb.buffer_address(), meta.buffer_address(), counts.buffer_address(), int(start), G]
+    if page_table is not None:
+        common_args.append(page_table.buffer_address())
 
     if not mode_tile32:
-        # 220 RISC-V workers (110 BRISC + 110 NCRISC): 388 KB each = 776 KB L1 total!
-        ht_bytes = 167936   # 164 KB (128 KB ht[32768] + 32.9 KB ht_used[16448])
-        u_bytes = 135168    # 132 KB
-        io_bytes = 73728    # 72 KB (64 KB tb_tile + 4 KB meta ring + 64 B cnt)
+        ht_bytes = 167936
+        u_bytes = 135168
+        io_bytes = 73728
         cbs = [
             _cb_raw(0, ht_bytes, 4096, crs),
             _cb_raw(1, u_bytes, 4096, crs),
@@ -187,6 +201,9 @@ def qsa_tile_dedup(dev, tb, start, mode_tile32=False, scratch=None):
             _cb_raw(4, u_bytes, 4096, crs),
             _cb_raw(5, io_bytes, 4096, crs),
         ]
+        if page_table is not None:
+            cbs.append(_cb_raw(6, pt_bytes, pt_bytes, crs, fmt=ttnn.uint32))
+            cbs.append(_cb_raw(7, pt_bytes, pt_bytes, crs, fmt=ttnn.uint32))
         n_workers = 2 * ncores
         rt_r = [[core, [2 * cid, n_workers]] for cid, core in enumerate(cores)]
         rt_w = [[core, [2 * cid + 1, n_workers]] for cid, core in enumerate(cores)]
@@ -194,7 +211,7 @@ def qsa_tile_dedup(dev, tb, start, mode_tile32=False, scratch=None):
             kernel_source=kpath,
             source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
             core_ranges=crs,
-            compile_time_args=[0, topb, max_chunks, 0, 1, 2] + ta,
+            compile_time_args=[0, topb, max_chunks, 0, 1, 2, use_pt, pt_bytes, 6] + ta,
             runtime_args=rt_r,
             common_runtime_args=common_args,
             config=ttnn.ReaderConfigDescriptor(),
@@ -203,28 +220,29 @@ def qsa_tile_dedup(dev, tb, start, mode_tile32=False, scratch=None):
             kernel_source=kpath,
             source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
             core_ranges=crs,
-            compile_time_args=[0, topb, max_chunks, 3, 4, 5] + ta,
+            compile_time_args=[0, topb, max_chunks, 3, 4, 5, use_pt, pt_bytes, 7] + ta,
             runtime_args=rt_w,
             common_runtime_args=common_args,
             config=ttnn.WriterConfigDescriptor(),
         )
         kernels = [kd_r, kd_w]
     else:
-        # 110 BRISC workers: 256 KB + 580 KB + 12 KB = 848 KB L1 total!
-        ht_bytes = 167936   # 164 KB (128 KB ht[32768] + 32.9 KB ht_used[16448])
-        u_bytes = 593920    # 580 KB (64 KB ids + 516 KB masks)
-        io_bytes = 73728    # 72 KB (64 KB tb_tile + 4 KB meta ring + 64 B cnt)
+        ht_bytes = 167936
+        u_bytes = 593920
+        io_bytes = 73728
         cbs = [
             _cb_raw(0, ht_bytes, 4096, crs),
             _cb_raw(1, u_bytes, 4096, crs),
             _cb_raw(2, io_bytes, 4096, crs),
         ]
+        if page_table is not None:
+            cbs.append(_cb_raw(6, pt_bytes, pt_bytes, crs, fmt=ttnn.uint32))
         rt_r = [[core, [cid, ncores]] for cid, core in enumerate(cores)]
         kd_r = ttnn.KernelDescriptor(
             kernel_source=kpath,
             source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
             core_ranges=crs,
-            compile_time_args=[1, topb, max_chunks, 0, 1, 2] + ta,
+            compile_time_args=[1, topb, max_chunks, 0, 1, 2, use_pt, pt_bytes, 6] + ta,
             runtime_args=rt_r,
             common_runtime_args=common_args,
             config=ttnn.ReaderConfigDescriptor(),
@@ -232,7 +250,8 @@ def qsa_tile_dedup(dev, tb, start, mode_tile32=False, scratch=None):
         kernels = [kd_r]
 
     prog = ttnn.ProgramDescriptor(kernels=kernels, semaphores=[], cbs=cbs)
-    ttnn.generic_op([tb, meta, counts], prog)
+    io = [tb, meta, counts] + ([page_table] if page_table is not None else [])
+    ttnn.generic_op(io, prog)
     return meta, counts, max_chunks
 
 
@@ -370,9 +389,10 @@ def prefill_sparse_qsa_bf8(
     exp_approx=True,
     out=None,
     scratch=None,
+    page_table=None,
 ):
     """End-to-end Stage 1 (dedup) + Stage 2 (110-core bfloat8_b sparse FlashAttention)."""
-    meta, counts, max_chunks = qsa_tile_dedup(dev, tb, start, mode_tile32=mode_tile32, scratch=scratch)
+    meta, counts, max_chunks = qsa_tile_dedup(dev, tb, start, mode_tile32=mode_tile32, scratch=scratch, page_table=page_table)
     return qsa_sparse_fa_bf8(
         dev,
         q_full,

@@ -11,19 +11,39 @@
 #include <cstdint>
 #include "api/dataflow/dataflow_api.h"
 
+
+template <uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load_impl(uint32_t p_pt, uint32_t pt_addr) {
+    constexpr auto pt_a = TensorAccessorArgs<OFF>();
+    const auto pt_acc = TensorAccessor(pt_a, pt_addr, PT_B);
+    noc_async_read(pt_acc.get_noc_addr(0), p_pt, PT_B);
+    return reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pt);
+}
+template <uint32_t U, uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load(uint32_t p_pt, uint32_t pt_addr) {
+    if constexpr (U == 1u) {
+        return _pt_load_impl<OFF, PT_B>(p_pt, pt_addr);
+    }
+    return nullptr;
+}
+
 void kernel_main() {
     constexpr uint32_t MODE_TILE32 = get_compile_time_arg_val(0);
     constexpr uint32_t NKV         = get_compile_time_arg_val(1);
     constexpr uint32_t NB_MAX_4    = get_compile_time_arg_val(2);  // or N_PAGES_MAX when MODE_TILE32 == 1
     constexpr uint32_t CB_IN       = get_compile_time_arg_val(3);
     constexpr uint32_t CB_OUT      = get_compile_time_arg_val(4);
-    constexpr auto src_a = TensorAccessorArgs<5>();
+    constexpr uint32_t USE_PT      = get_compile_time_arg_val(5);
+    constexpr uint32_t PT_BYTES    = get_compile_time_arg_val(6);
+    constexpr uint32_t CB_PT       = get_compile_time_arg_val(7);
+    constexpr auto src_a = TensorAccessorArgs<8>();
     constexpr auto dst_a = TensorAccessorArgs<src_a.next_compile_time_args_offset()>();
 
     const uint32_t src_addr = get_common_arg_val<uint32_t>(0);
     const uint32_t dst_addr = get_common_arg_val<uint32_t>(1);
     const uint32_t S_tiles  = get_common_arg_val<uint32_t>(2);  // S / 32
     const uint32_t start_t  = get_common_arg_val<uint32_t>(3);  // start / 32
+    const uint32_t pt_addr  = (USE_PT == 1u) ? get_common_arg_val<uint32_t>(4) : 0u;
 
     const uint32_t cid       = get_arg_val<uint32_t>(0);
     const uint32_t num_cores = get_arg_val<uint32_t>(1);
@@ -38,6 +58,13 @@ void kernel_main() {
     const uint32_t in_base  = get_write_ptr(CB_IN);
     const uint32_t out_base = get_write_ptr(CB_OUT);
 
+    const volatile tt_l1_ptr uint32_t* pt_ptr = nullptr;
+    if constexpr (USE_PT == 1u) {
+        pt_ptr = _pt_load<USE_PT, dst_a.next_compile_time_args_offset(), PT_BYTES>(get_write_ptr(CB_PT), pt_addr);
+        noc_async_read_barrier();
+        invalidate_l1_cache();
+    }
+
     for (uint32_t u = cid; u < total_units; u += num_cores) {
         const uint32_t h  = u / S_tiles;
         const uint32_t qt = u - h * S_tiles;
@@ -51,7 +78,9 @@ void kernel_main() {
 
         if constexpr (MODE_TILE32 == 1) {
             // Direct copy into [NKV, 1, T_MAX, 256] bfloat8_b TILE at page (start_t + qt)
-            const uint32_t dst_tile_base = (h * NB_MAX_4 + (start_t + qt)) * DHT;
+            const uint32_t log_qt = start_t + qt;
+            const uint32_t phys_qt = (USE_PT == 1u) ? ((pt_ptr[log_qt >> 5] << 5) | (log_qt & 31u)) : log_qt;
+            const uint32_t dst_tile_base = (h * NB_MAX_4 + phys_qt) * DHT;
             for (uint32_t d = 0; d < DHT; ++d) {
                 noc_async_write_page(dst_tile_base + d, dst_acc, in_base + d * TILE_BYTES);
             }
@@ -96,7 +125,9 @@ void kernel_main() {
                 }
             }
 
-            const uint32_t blk_base = h * NB_MAX_4 + (start_t * 8u + qt * 8u);
+            const uint32_t log_blk = (start_t + qt) * 8u;
+            const uint32_t phys_blk = (USE_PT == 1u) ? ((pt_ptr[log_blk >> 8] << 8) | (log_blk & 255u)) : log_blk;
+            const uint32_t blk_base = h * NB_MAX_4 + phys_blk;
             for (uint32_t s = 0; s < 8u; ++s) {
                 const uint64_t dst_noc = dst_acc.get_noc_addr(blk_base + s);
                 noc_async_write(out_base + s * TILE_BYTES, dst_noc, TILE_BYTES);

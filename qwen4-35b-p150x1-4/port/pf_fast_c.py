@@ -81,6 +81,7 @@ def ple_fetch_bf16(ple, ids):
     if getattr(ple, "_lut_u16", None) is None:
         lut_bf = (torch.arange(256, dtype=torch.uint8).view(torch.float8_e4m3fn).float() * ple.scale).to(torch.bfloat16)
         ple._lut_u16 = np.ascontiguousarray(lut_bf.view(torch.int16).numpy().view(np.uint16))
+    if getattr(ple, "_fds_i32", None) is None:
         ple._fds_i32 = np.ascontiguousarray([fd for fd, _ in ple.shard_io], dtype=np.int32)
         ple._bases_i64 = np.ascontiguousarray([b for _, b in ple.shard_io], dtype=np.int64)
     out = torch.empty((len(ids_i64), rb), dtype=torch.bfloat16)

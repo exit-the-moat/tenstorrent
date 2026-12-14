@@ -93,13 +93,31 @@ static inline void patch_bf8_page_row(uint8_t* page, uint32_t jr, const uint16_t
     }
 }
 
+
+template <uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load_impl(uint32_t p_pt, uint32_t pt_addr) {
+    constexpr auto pt_a = TensorAccessorArgs<OFF>();
+    const auto pt_acc = TensorAccessor(pt_a, pt_addr, PT_B);
+    noc_async_read(pt_acc.get_noc_addr(0), p_pt, PT_B);
+    return reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pt);
+}
+template <uint32_t U, uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load(uint32_t p_pt, uint32_t pt_addr) {
+    if constexpr (U == 1u) {
+        return _pt_load_impl<OFF, PT_B>(p_pt, pt_addr);
+    }
+    return nullptr;
+}
+
 void kernel_main() {
-    constexpr uint32_t R_ACT   = get_compile_time_arg_val(0); // 1..8
+    constexpr uint32_t R_ACT    = get_compile_time_arg_val(0); // 1..8
+    constexpr uint32_t USE_PT   = get_compile_time_arg_val(1);
+    constexpr uint32_t PT_BYTES = get_compile_time_arg_val(2);
     constexpr uint32_t TB_BF16 = 2048u;
     constexpr uint32_t ROW_B   = 256u;
     constexpr uint32_t PB_K    = 4352u;
 
-    constexpr auto ki_a   = TensorAccessorArgs<1>();
+    constexpr auto ki_a   = TensorAccessorArgs<3>();
     constexpr auto ring_a = TensorAccessorArgs<ki_a.next_compile_time_args_offset()>();
     constexpr auto kcw_a  = TensorAccessorArgs<ring_a.next_compile_time_args_offset()>();
     constexpr auto ikn_a  = TensorAccessorArgs<kcw_a.next_compile_time_args_offset()>();
@@ -114,6 +132,7 @@ void kernel_main() {
     const uint32_t bcs_addr  = get_common_arg_val<uint32_t>(4);
     const uint32_t pos_addr  = get_common_arg_val<uint32_t>(5);
     const uint32_t kp_addr   = get_common_arg_val<uint32_t>(6);
+    const uint32_t pt_addr   = (USE_PT == 1u) ? get_common_arg_val<uint32_t>(7) : 0u;
 
     const auto kiT   = TensorAccessor(ki_a,   ki_addr,   TB_BF16);
     const auto ringT = TensorAccessor(ring_a, ring_addr, ROW_B);
@@ -144,6 +163,12 @@ void kernel_main() {
         noc_async_read(bcsT.get_noc_addr(r), l1_bcs + r * ROW_B, ROW_B);
     }
     noc_async_read(posT.get_noc_addr(0), l1_pos, 64u);
+    const volatile tt_l1_ptr uint32_t* pt_ptr = nullptr;
+    if constexpr (USE_PT == 1u) {
+        CircularBuffer c1(1);
+        c1.reserve_back(1);
+        pt_ptr = _pt_load<USE_PT, kp_a.next_compile_time_args_offset(), PT_BYTES>(c1.get_write_ptr(), pt_addr);
+    }
     noc_async_read_barrier();
     invalidate_l1_cache();
 
@@ -172,9 +197,11 @@ void kernel_main() {
         }
 
         if (((p + 1u) & 3u) == 0u) {
-            const uint32_t j  = p >> 2;
-            const int32_t  pg = static_cast<int32_t>(j >> 5);
-            const uint32_t jr = j & 31u;
+            const uint32_t j       = p >> 2;
+            const uint32_t log_pg  = j >> 5;
+            const int32_t  pg      = static_cast<int32_t>(
+                (USE_PT == 1u) ? ((pt_ptr[log_pg >> 3] << 3) | (log_pg & 7u)) : log_pg);
+            const uint32_t jr      = j & 31u;
 
             if (loaded_pg != pg) {
                 if (loaded_pg >= 0) {

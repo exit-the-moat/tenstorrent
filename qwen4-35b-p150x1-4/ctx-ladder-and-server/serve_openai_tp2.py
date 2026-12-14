@@ -1,20 +1,23 @@
-"""Live OpenAI-Compatible HTTP/SSE Server for Qwen4-35B-A3B on 2 Blackhole Cards (Cards 0 + 3, Port 8089).
+"""Unified OpenAI-Compatible HTTP/SSE Server for Qwen4-35B-A3B on 1, 2, or 4 Blackhole Cards.
 
-Runs q4/ctx-ladder-fast (Q4_LONG_BF8=1, single-copy native bf4_bf8, SharedFusedBF8 HiFi4,
-DF2_MAXC=768, seamless 0..256k context) with dual generation modes:
-  - temperature <= 0.05: Fast DFlash2 (M=8) speculative greedy decode (~180-250 tok/s) with warm prefill tap seeding
-  - temperature >  0.05: Creative Plain (M=1) decode with exact on-card Top-128 (2x64) logit sampling
-                         (temperature, top_p, top_k, repetition_penalty) at ~58-60 tok/s
+Runs q4/megakernel + Phase-4 Turbo Prefill + seamless 0..1M Q4_LONG_BF8=1 with 1024-token shared paged KV:
+  - Quantization (Q4_QUANT):
+      * bf4 (default on 1card):    Pure bf4 Turbo (bf4_bf4 MoE + bf4 dense + LoFi, fits 256k on 1 card)
+      * bf4_bf8 (default on >1c):  Lossless native bf4_bf8 (zero target requantization, BF8 dense + HiFi2, 1M on 2/4c)
+  - Topologies (FLASH_ND=1|2|4) with Unified DFlash2 + TPPrefillB:
+      * Prompts >= 512 tokens use lazy chunked TPPrefillB prefill + DF2SlidingCtx tap seeding
+      * Greedy (temperature <= 0.05 & repetition_penalty == 1.0): DFlash2 (M=8) exact greedy verify
+      * Sampling (temperature > 0.05 or rep_pen != 1.0): DFlash2 (M=8) on-card Top-K speculative rejection sampling
 
-Endpoints (0.0.0.0:8089):
+Endpoints:
   GET  /health
   GET  /v1/models
   POST /v1/chat/completions   (stream: true | false)
   POST /v1/completions        (stream: true | false)
 """
-import gc
+from __future__ import annotations
+
 import json
-import math
 import os
 import queue
 import sys
@@ -23,90 +26,339 @@ import time
 import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
-sys.path.insert(0, "/w")
-sys.path.insert(0, "/w/model")
+import numpy as np
 
-_DEFAULTS = {
-    "Q4_PRESET": "off",
-    "FLASH_ND": "2",
-    "FLASH_MESH": "1,2",
-    "FLASH_EXPERTS": "bsfp4",
-    # 3-pillar zero-copy blk4 bfloat8_b 1M KV + 1-pass bf8 indexer (seamless 0..256k!)
-    "Q4_LONG_BF8": "1",
-    "Q4_LONG_BF8_LAYOUT": "blk4",
-    "Q4_LONG_IDX_TURBO": "1",
-    "Q4_DF2_SEED_PREFILL_TAPS": "1",
-    # Single-copy universal bf4_bf8 MoE pool + SharedFusedBF8 (HiFi4)
-    "Q4_EMMV_BF4BF8": "1",
-    "Q4_EMMV_BF_CACHE": "1",
-    "Q4_SH9": "0",
-    "Q4_SH_FUSE_BF8": "1",
-    # On-card Top-64/card (128 global) logit sampling for fast creative temperature sampling
-    "Q4_LMH_AMAX": "1",
-    "Q4_LMH_TOPK": "64",
-    # 2-card 4-link CCL & DFlash2 M=8 verified stack
-    "PFL_CCL_LINKS": "4",
-    "Q4_DF2_LONG_CTX": "1",
-    "Q4_DF2_MOE": "1",
-    "Q4_DF2_MOE_FS": "1",
-    "Q4_DF2_MOE_OPT": "1",
-    "Q4_RT9_M8": "1",
-    "Q4_HCFUSE2": "1",
-    "Q4_HCFUSE2_INJ": "1",
-    "Q4_HCFUSE2_L1": "1",
-    "Q4_HCFUSE2_M8": "1",
-    "Q4_DF2_SDPA": "1",
-    "Q4_DF2_HPROJ_CARD": "1",
-    "Q4_DF2_WALK_NOBLAS": "1",
-    "Q4_DF2_DEV_PLE": "1",
-    "Q4_DF2_DEV_PREP": "1",
-    "Q4_DF2_VER_PREP": "0",
-    "Q4_DF2_PLE_FAST": "1",
-    "Q4_DF2_FUSED_ATTN": "1",
-    "Q4_DF2_LMH_FAST": "1",
-    "Q4_DF2_SHARD_HANDOFF": "1",
-    "Q4_GDN5C_HIFI2": "1",
-    "Q4_GDN6C": "1",
-    "Q4_GDN6C_CS4": "1",
-    "Q4_DENSE_SDPA": "0",
-    "Q4_STK_ROPEHF": "1",
-    "Q4_ATT_OUT": "1",
-    "Q4_ATRW": "1",
-    "DF2_DRAFT_HEAD": "bf4",
-    "DF2_MAXC": "768",
-    "SPEC_THINK_IDS": "248068,248069",
-}
-for _k, _v in _DEFAULTS.items():
-    os.environ.setdefault(_k, _v)
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+if os.path.isdir("/w") and "/w" not in sys.path:
+    sys.path.insert(0, "/w")
+if os.path.isdir("/w/model") and "/w/model" not in sys.path:
+    sys.path.insert(0, "/w/model")
 
-import torch
-import ttnn
-from tokenizers import Tokenizer
 
-import flash_cfg as C_
-import flash_tp as ft
-from flash_tp_moe2 import TPPrefillB
-from flash_tp_dec import TPDecoder
-from df2_engine import DF2Verify
-from df2_fast_opt import FastDFlash2Runner, DF2SlidingCtx
+def _configure_env() -> tuple[int, str]:
+    cards_env = os.environ.get("TT_VISIBLE_DEVICES", "0,3")
+    nd = int(os.environ.get("FLASH_ND") or len([c for c in cards_env.split(",") if c.strip()]))
+    default_quant = "bf4" if nd == 1 else "bf4_bf8"
+    quant = os.environ.get("Q4_QUANT", "").strip().lower() or default_quant
+    if quant not in ("bf4", "bf4_bf8"):
+        raise ValueError(f"Unsupported Q4_QUANT={quant!r}; expected 'bf4' or 'bf4_bf8'")
+
+    defaults: dict[str, str] = {
+        "Q4_PRESET": "off",
+        "FLASH_ND": str(nd),
+        "FLASH_MESH": f"1,{nd}",
+        "FLASH_EXPERTS": "bsfp4",
+        "OMP_NUM_THREADS": "2",
+        # Seamless 0..1M blk4 bfloat8_b KV + 1-pass bf8 indexer + fused QKV/RoPE
+        "Q4_LONG_BF8": "1",
+        "Q4_LONG_BF8_LAYOUT": "blk4",
+        "Q4_LONG_IDX_TURBO": "1",
+        "Q4_LONG_QKV_FUSE": "1",
+        "Q4_DF2_LONG_CTX": "1",
+        "Q4_DF2_SEED_PREFILL_TAPS": "1",
+        "Q4_DENSE_SDPA": "0",
+        "Q4_DENSE_NOIDX": "1",
+        "Q4_QSA_FUSE": "0",
+        "Q4_DPOS": "0",
+        # Single-copy native universal MoE + DFlash2 multi-row Top-K verify
+        "Q4_EMMV_BF4BF8": "1",
+        "Q4_EMMV_BF_CACHE": "1",
+        "Q4_EMMV_BF_FP32": "1",
+        "Q4_QSA_BSFP4": "0",
+        "Q4_LMH_AMAX": "1",
+        "Q4_LMH_TOPK": "0",
+        "Q4_PAGED_LONG": "1",
+        "Q4_DF2_VER_TOPK": "32",
+        "Q4_DF2_TOPK": "16",
+        # DFlash2 megakernel decode stack (ND=1/2/4)
+        "Q4_DF2_FAST_RMSN": "32c",
+        "Q4_DF2_DRAFTER_BF4": "1",
+        "Q4_DF2_DFT_FID": "lofi",
+        "Q4_DF2_SDPA_L1": "1",
+        "Q4_DF2_SDPA_KC": "64",
+        "DF2_DRAFT_HEAD": "bf4",
+        "DF2_DRAFT_TRACE": "1",
+        "DF2_MAXC": "768",
+        "Q4_DF2_MOE": "1",
+        "Q4_DF2_MOE_FS": "1",
+        "Q4_DF2_MOE_OPT": "1",
+        "Q4_RT9_M8": "1",
+        "Q4_HCFUSE2": "1",
+        "Q4_HCFUSE2_INJ": "1",
+        "Q4_HCFUSE2_L1": "1",
+        "Q4_HCFUSE2_M8": "1",
+        "Q4_DF2_SDPA": "1",
+        "Q4_DF2_HPROJ_CARD": "1",
+        "Q4_DF2_HPROJ_L1": "1",
+        "Q4_DF2_WALK_NOBLAS": "1",
+        "Q4_DF2_C_WALK": "1",
+        "Q4_DF2_DEV_PLE": "1",
+        "Q4_DF2_DEV_PREP": "1",
+        "Q4_DF2_PLE_FAST": "1",
+        "Q4_DF2_FUSED_ATTN": "1",
+        "Q4_DF2_LMH_FAST": "1",
+        "Q4_DF2_SHARD_HANDOFF": "1",
+        "Q4_PLE_RAM_CACHE": "1",
+        "Q4_GDN5C_HIFI2": "1",
+        "Q4_GDN6C": "1",
+        "Q4_GDN6C_CS4": "1",
+        "Q4_GDN6C_DA": "1",
+        "Q4_STK_ROPEHF": "1",
+        "Q4_ATT_OUT": "1",
+        "Q4_ATRW": "1",
+        "SPEC_THINK_IDS": "248068,248069",
+        # Phase-4 Turbo Prefill defaults (common across ND=1/2/4; CCL SP-HC / GDN / PLE / SH scoped by ND below)
+        "PFL_QSA_OPT": "1",
+        "PFL_QSA_TURBO": "1",
+        "PFL_QSA_IDX_SP": "0",
+        "Q4_LONG_IDX_SP2": "0",
+        "PFL_QSA_WALL_FID": "LoFi",
+        "PFL_QSA_SDPA_FID": "LoFi",
+        "PFL_QSA_SDPA_GRID": "8,8",
+        "PFL_QSA_SDPA_QCM": "384",
+        "PFL_DENSE_ATT": "1",
+        "PFL_DENSE_MAX_LK": "8192",
+        "PFL_MM2D": "1",
+        "PFL_MM_BW32": "1",
+        "PFL_HC_FAST": "1",
+        "PFL_HC_1PASS": "1",
+        "PFL_HC_1P_FID": "LoFi",
+        "PFL_HC_1P_BF4": "0",
+        "PFL_HC_X_BF8": "1",
+        "PFL_HC_XM_BF8": "1",
+        "PFL_MOE_FAST": "1",
+        "PFL_MOE_V4": "1",
+        "PFL_MOE_V5": "1",
+        "PFL_MOE_NATIVE_BF4": "1",
+        "PFL_MOE_NATIVE_MODE": "bf4_bf4" if quant == "bf4" else "bf4_bf8",
+        "PFL_MOE_CROUTE": "1",
+        "PFL_MOE_SP_ROUTE": "0",
+        "PFL_CROUTE_V6": "1",
+        "PFL_GU_NAT_PG": "8,8,4,10,28",
+        "PFL_MOECOMB_BLK": "32",
+        "PFL_MOECOMB_LOFI": "1",
+        "PFL_EMB_FAST": "1",
+        "PFL_TAIL_FAST": "1",
+        "PFL_FINAL_FAST": "1",
+        "PFL_LMH_FAST": "1",
+        "PFL_OVERLAP": "1",
+        "PFL_PFG_FID": "HiFi2",
+    }
+
+    if quant == "bf4":
+        defaults.update({
+            "Q4_EMMV_BF_MODE": "bf4_bf4",
+            "Q4_EMMV_FID": "LoFi",
+            "Q4_EMMV_BF_FID": "LoFi",
+            "Q4_DENSE_BF4": "1",
+            "Q4_DENSE_LOFI": "1",
+        })
+    else:
+        defaults.update({
+            "Q4_EMMV_BF_MODE": "bf4_bf8",
+            "Q4_EMMV_FID": "HiFi2",
+            "Q4_EMMV_BF_FID": "HiFi2",
+            "Q4_DENSE_BF4": "0",
+            "Q4_DENSE_LOFI": "0",
+        })
+
+    if nd == 1:
+        defaults.update({
+            "Q4_SH9": "0",
+            "Q4_SH_FUSE_BF8": "1",
+            "Q4_COMBFUSE": "1",
+            "FLASH_NOREAD": "1",
+            "FLASH_DEVROUTE_V": "1",
+            "FLASH_OVERLAP": "0",
+            "Q4_EMMV_BU_U": "2",
+            "Q4_MEGA_DIRECT_MM": "0",
+            "Q4_DF2_VER_PREP": "0",
+            "CROUTE_EP_N": "1",
+            "PFL_GDN_FAST": "1",
+            "PFL_GDN_TURBO": "1",
+            "PFL_GDN_TURBO_V2": "1",
+            "PFL_GDN_TURBO_FID": "LoFi",
+            "PFL_GDN_MAXC": "8192",
+            "PFL_GDN_IN_BW": "8",
+            "PFL_MOE_SHFUSE": "1",
+            "PFL_ROUTE_SH_FUSE": "1",
+            "PFL_RF_W_BF8": "1",
+            "PFL_RF_FP32": "0",
+            "PFL_SH_FAST": "1",
+            "PFL_SH_V2": "1",
+            "PFL_SH_O_BF8": "1",
+            "PFL_SH_FID": "LoFi",
+            "PFL_PLE_FAST": "1",
+            "PFL_PLE_CQ1": "1",
+            "PFL_PLE_U8": "1",
+            "PFL_PLE_ASYNC_CB": "1",
+            "PFL_PLE_C_FAST": "1",
+            "PFL_PLE_DEFER_L0": "1",
+            "PFL_EMB_DEV": "1",
+            "PFL_EMB_FUSE": "1",
+        })
+    elif nd == 2:
+        defaults.update({
+            "FLASH_EPMODE": "ep2",
+            "Q4_DF2_EP2": "1",
+            "Q4_SH9": "0",
+            "Q4_SH_FUSE_BF8": "1",
+            "Q4_COMBFUSE": "1",
+            "FLASH_NOREAD": "1",
+            "FLASH_DEVROUTE_V": "1",
+            "FLASH_OVERLAP": "0",
+            "Q4_EMMV_BU_U": "2",
+            "Q4_MEGA_DIRECT_MM": "0",
+            "Q4_DF2_VER_PREP": "0",
+            "Q4_DF2_CCL_TOPO": "linear",
+            "Q4_DF2_CCL_LINKS": os.environ.get("PFL_CCL_LINKS", "4"),
+            "PFL_TP2_FAST": "1",
+            "PFL_EP2": "1",
+            "PFL_SP_HC": "1",
+            "PFL_SP_HC_L0": "1",
+            "PFL_CCL_FAST": "1",
+            "PFL_CCL_LINKS": os.environ.get("PFL_CCL_LINKS", "4"),
+            "PFL_AG_NW": "4",
+            "PFL_RS_CPS": "8",
+            "PFL_RS_BF8": "1",
+            "PFL_GDN_FAST": "1",
+            "PFL_GDN_TURBO": "1",
+            "PFL_GDN_TURBO_V2": "1",
+            "PFL_GDN_TURBO_FID": "LoFi",
+            "PFL_GDN_MAXC": "8192",
+            "PFL_GDN_IN_BW": "8",
+            "PFL_MOE_SHFUSE": "1",
+            "PFL_ROUTE_SH_FUSE": "1",
+            "PFL_RF_W_BF8": "1",
+            "PFL_RF_FP32": "0",
+            "PFL_SH_FAST": "1",
+            "PFL_SH_V2": "1",
+            "PFL_SH_O_BF8": "1",
+            "PFL_SH_FID": "LoFi",
+            "PFL_PLE_FAST": "1",
+            "PFL_PLE_CQ1": "1",
+            "PFL_PLE_U8": "1",
+            "PFL_PLE_ASYNC_CB": "1",
+            "PFL_PLE_C_FAST": "1",
+            "PFL_PLE_DEFER_L0": "1",
+            "PFL_EMB_DEV": "1",
+            "PFL_EMB_FUSE": "1",
+            "CROUTE_EP_N": "2",
+        })
+    elif nd == 4:
+        defaults.update({
+            "FLASH_EPMODE": "ep4",
+            "Q4_DF2_EP4": "1",
+            "Q4_COMBFUSE": "1",
+            "FLASH_NOREAD": "1",
+            "FLASH_DEVROUTE_V": "1",
+            "FLASH_OVERLAP": "0",
+            "Q4_TP_MOE": "1",
+            "Q4_SH9": "1",
+            "Q4_EMMV_BU_U": "8",
+            "Q4_EMMV_TP4_V2": "1",
+            "Q4_EMMV_BF_ABF8": "1",
+            "Q4_TP4_FAST_CCL": "1",
+            "Q4_TP4_SMALL_CCL": "1",
+            "Q4_TP4_FAST_IO": "1",
+            "Q4_TP4_PERSIST_CCL": "1",
+            "Q4_DF2_CCL_TOPO": "ring",
+            "Q4_DF2_CCL_LINKS": "2",
+            "Q4_DF2_DRAFT_TP4": "1",
+            "Q4_DF2_HOST_OPT": "2",
+            "Q4_DF2_PACK_D2H": "1",
+            "Q4_DF2_PACK_PREP": "1",
+            "Q4_MEGA_DIRECT_MM": "1",
+            "Q4_DF2_VER_PREP": "0",
+            "Q4_HC2_XM_BF8": "1",
+            "Q4_HCFUSE2_M8_OPT": "1",
+            "Q4_HCFUSE2_M8_OPT_AR": "1",
+            "Q4_HCFUSE2_FID": "HiFi2",
+            "Q4_GDN_COMMIT_FUSE": "1",
+            "Q4_GDN_IN_1D": "1",
+            "Q4_GDN_OUT_1D": "1",
+            "Q4_SKIP_ZERO_RY": "1",
+            "Q4_HC2_SHARD_MO": "1",
+            "Q4_GDNQ_OPT": "1",
+            "Q4_GDNQ_HIFI2": "1",
+            "Q4_GDN_OUT_L1": "0",
+            "Q4_DEMB_TP4": "1",
+            "Q4_DEMB": "1",
+            "Q4_RT9_FUSE": "1",
+            "Q4_DEV3": "1",
+            "Q4_PLE_DEV3": "1",
+            "Q4_DEV_PLE_FUSE": "0",
+            "Q4_HC2_FUSE_AG4": "0",
+            "Q4_AG4_M8_HALF": "0",
+            "Q4_EP4_K4_REP2": "0",
+            "PFL_AG_BFP8": "1",
+            "PFL_AG_CPS": "8",
+            "PFL_MOE_SHFUSE": "0",
+            "PFL_TP2_FAST": "0",
+            "PFL_SP_HC": "0",
+            "PFL_GDN_FAST": "0",
+            "PFL_GDN_TURBO": "0",
+            "PFL_SH_FAST": "0",
+            "PFL_PLE_FAST": "0",
+            "PFL_EMB_DEV": "0",
+            "PFL_RS_BF8": "0",
+            "CROUTE_EP_N": "1",
+        })
+    else:
+        raise ValueError(f"Unsupported FLASH_ND={nd}; expected 1, 2, or 4")
+
+    for k, v in defaults.items():
+        os.environ.setdefault(k, v)
+    return nd, quant
+
+
+ND, QUANT_MODE = _configure_env()
+
+import torch  # noqa: E402
+import ttnn  # noqa: E402
+from tokenizers import Tokenizer  # noqa: E402
+
+import flash_cfg as C_  # noqa: E402
+import flash_tp as ft  # noqa: E402
+from flash_tp_dec import TPDecoder  # noqa: E402
+from flash_tp_moe2 import TPPrefillB  # noqa: E402
+from df2_engine import DF2Verify  # noqa: E402
+from df2_fast_opt import FastDFlash2Runner, DF2SlidingCtx  # noqa: E402
+import fl_long_bf8_hooks  # noqa: E402
+from prefix_tree_kv import (  # noqa: E402
+    KV_PAGE_TOKENS,
+    PagedPrefixTree,
+    extract_gdn_ple_state,
+    restore_gdn_ple_state,
+)
 
 MODEL_ID = os.environ.get("SERVE_MODEL_ID", "qwen4-35b-a3b")
 HOST = os.environ.get("SERVE_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SERVE_PORT", "8089"))
 CHUNK = 8192
-MAX_CTX = int(os.environ.get("SERVE_MAX_CTX", "262144"))
-assert MAX_CTX % CHUNK == 0
+PREFILL_BUCKETS = (512, 1024, 1536, 2048, 4096, 6144, 8192)
+SERVE_MAX_CTX_RAW = os.environ.get("SERVE_MAX_CTX", "auto").strip().lower()
+DRAM_HEADROOM_GB = float(os.environ.get("SERVE_DRAM_HEADROOM_GB", "4.5"))
+MAX_CTX_CAP = int(os.environ.get("SERVE_MAX_CTX_CAP", "0"))
 DF2_MAXC = int(os.environ.get("DF2_MAXC", "768"))
 SEED_TAIL_N = int(os.environ.get("DF2_SEED_TAIL", "384"))
+PREFILL_CHUNK_THRESH = int(os.environ.get("SERVE_PREFILL_THRESH", "512"))
 TOK_PATH = os.environ.get("SERVE_TOK_PATH", "/w/ref/tok/tokenizer.json")
+PREFIX_CACHE_ENABLED = os.environ.get("Q4_PREFIX_CACHE", "1") == "1"
+PREFIX_MAX_GDN_CKPTS = int(os.environ.get("Q4_PREFIX_MAX_GDN_CKPTS", "64"))
+PREFIX_MAX_PAGES_RAW = int(os.environ.get("Q4_PREFIX_MAX_PAGES", "0"))
+PREFIX_CKPT_STRIDE = int(os.environ.get("Q4_PREFIX_CKPT_STRIDE", "0"))
 
 
-def log(*a):
+def log(*a) -> None:
     print("[q4-serve]", *a, flush=True)
 
 
-def render_content(c):
+def render_content(c) -> str:
     if c is None:
         return ""
     if isinstance(c, str):
@@ -122,78 +374,255 @@ def render_content(c):
     return json.dumps(c)
 
 
-def format_chat_prompt(messages, enable_thinking=False):
-    out = []
-    for msg in messages:
-        role = str(msg.get("role", "user")).strip()
-        content = render_content(msg.get("content", ""))
-        out.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
-    if enable_thinking:
-        out.append("<|im_start|>assistant\n<think>")
+def _render_tools(tools: list) -> str:
+    lines = [
+        "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
+        "You are provided with function signatures within <tools></tools> XML tags:\n<tools>"
+    ]
+    for tool in tools:
+        if not isinstance(tool, dict):
+            lines.append(json.dumps(tool, ensure_ascii=False))
+        elif tool.get("type") == "function" and "function" in tool:
+            lines.append(json.dumps(tool, ensure_ascii=False))
+        elif "function" in tool:
+            lines.append(json.dumps({"type": "function", "function": tool["function"]}, ensure_ascii=False))
+        else:
+            lines.append(json.dumps({"type": "function", "function": tool}, ensure_ascii=False))
+    lines.append(
+        "</tools>\n\nIf you choose to call a function, use exactly this format:\n"
+        "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n"
+        "{parameter-value}\n</parameter>\n</function>\n</tool_call>"
+    )
+    return "\n".join(lines)
+
+
+def _render_tool_calls(tool_calls: list) -> str:
+    parts = []
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+        name = str(fn.get("name", ""))
+        args = fn.get("arguments")
+        if isinstance(args, str) and args.strip():
+            try:
+                parsed = json.loads(args)
+                if isinstance(parsed, dict):
+                    args = parsed
+            except json.JSONDecodeError:
+                pass
+        chunks = [f"<tool_call>\n<function={name}>\n"]
+        if isinstance(args, dict):
+            for k, v in args.items():
+                v_s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                chunks.append(f"<parameter={k}>\n{v_s}\n</parameter>\n")
+        chunks.append("</function>\n</tool_call>")
+        parts.append("".join(chunks))
+    return "".join(parts)
+
+
+def format_chat_prompt_with_sys(
+    messages,
+    enable_thinking: bool = False,
+    tools=None,
+    reasoning_effort=None,
+    preserve_thinking: bool = True,
+) -> tuple[str, str]:
+    """Render chat messages into prompt text and also return the leading system/tools prefix."""
+    re_s = str(reasoning_effort).strip().lower() if reasoning_effort is not None else None
+    if re_s in ("xhigh", "high", "low", "off"):
+        effort = re_s if enable_thinking or re_s == "off" else "off"
     else:
-        out.append("<|im_start|>assistant\n<think></think>")
-    return "".join(out)
+        effort = "high" if enable_thinking else "off"
+
+    out = [f"<|im_start|>system\nReasoning effort is set to {effort}."]
+    if tools:
+        out.append(f"\n\n{_render_tools(tools)}")
+    out.append("<|im_end|>\n")
+    sys_end_idx = len(out)
+    saw_non_sys = False
+
+    last_user = -1
+    if not preserve_thinking:
+        for i, msg in enumerate(messages):
+            if str(msg.get("role", "")).strip() == "user":
+                last_user = i
+
+    for i, msg in enumerate(messages):
+        raw_role = str(msg.get("role", "user")).strip()
+        role = "system" if raw_role == "developer" else raw_role
+        content = render_content(msg.get("content", ""))
+        if role in ("system", "user"):
+            out.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
+            if role == "system" and not saw_non_sys:
+                sys_end_idx = len(out)
+            else:
+                saw_non_sys = True
+        elif role == "assistant":
+            saw_non_sys = True
+            reasoning = ""
+            if preserve_thinking or i >= last_user:
+                r_raw = msg.get("reasoning_content") if "reasoning_content" in msg else msg.get("reasoning", "")
+                reasoning = render_content(r_raw).strip()
+            out.append("<|im_start|>assistant\n<think>")
+            if effort == "off" and not reasoning:
+                out.append("</think>")
+            else:
+                out.append(f"{reasoning}</think>")
+            out.append(content.strip())
+            if msg.get("tool_calls"):
+                out.append(_render_tool_calls(msg["tool_calls"]))
+            out.append("<|im_end|>\n")
+        elif role == "tool":
+            saw_non_sys = True
+            out.append(f"<|im_start|>tool\n{content}\n<|im_end|>\n")
+        else:
+            saw_non_sys = True
+            out.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
+
+    out.append("<|im_start|>assistant\n<think>")
+    if effort == "off":
+        out.append("</think>")
+    return "".join(out), "".join(out[:sys_end_idx])
 
 
-def sample_from_topk(topk_pair, temperature=0.8, top_p=0.95, top_k=40, repetition_penalty=1.0, seen_ids=None, gen=None):
-    vals, ids = topk_pair
-    logits = vals.float().clone()
+def format_chat_prompt(
+    messages,
+    enable_thinking: bool = False,
+    tools=None,
+    reasoning_effort=None,
+    preserve_thinking: bool = True,
+) -> str:
+    prompt_str, _ = format_chat_prompt_with_sys(
+        messages,
+        enable_thinking=enable_thinking,
+        tools=tools,
+        reasoning_effort=reasoning_effort,
+        preserve_thinking=preserve_thinking,
+    )
+    return prompt_str
+
+
+def _decode_gen_tokens(tok, gen_ids: list[int]) -> str:
+    """Decode generated tokens keeping <think>/<tool_call> tags while stripping turn boundaries."""
+    text = tok.decode(gen_ids, skip_special_tokens=False)
+    for boundary in ("<|im_end|>", "<|endoftext|>", "<|im_start|>"):
+        text = text.replace(boundary, "")
+    return text
+
+
+def target_dist_from_topk(
+    vals_row: np.ndarray,
+    ids_row: np.ndarray,
+    temperature: float = 0.8,
+    top_p: float = 0.95,
+    top_k: int = 40,
+    repetition_penalty: float = 1.0,
+    seen_ids: set[int] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute filtered, normalized target probabilities over on-card Top-K candidates."""
+    logits = vals_row.astype(np.float64, copy=True)
     if repetition_penalty and repetition_penalty != 1.0 and seen_ids:
-        for idx_i, tid in enumerate(ids.tolist()):
+        rp = float(repetition_penalty)
+        for idx_i, tid in enumerate(ids_row.tolist()):
             if tid in seen_ids:
-                if logits[idx_i] > 0:
-                    logits[idx_i] /= repetition_penalty
-                else:
-                    logits[idx_i] *= repetition_penalty
-    # Sort descending across merged 2-card top-128 candidates
-    order = torch.argsort(logits, descending=True)
+                logits[idx_i] = (logits[idx_i] / rp) if logits[idx_i] > 0.0 else (logits[idx_i] * rp)
+
+    order = np.argsort(-logits, kind="mergesort")
     logits = logits[order]
-    ids_s = ids[order]
+    ids_s = ids_row[order]
 
     if top_k is not None and int(top_k) > 0:
-        k_eff = min(int(top_k), int(logits.numel()))
+        k_eff = min(int(top_k), int(logits.shape[0]))
         logits = logits[:k_eff]
         ids_s = ids_s[:k_eff]
 
     t_eff = max(float(temperature), 1e-4)
-    logits = logits / t_eff
-    probs = torch.softmax(logits, dim=-1)
+    scaled = logits / t_eff
+    scaled -= np.max(scaled)
+    exp_l = np.exp(scaled)
+    s_exp = float(exp_l.sum())
+    probs = (exp_l / s_exp) if s_exp > 0.0 else np.eye(1, logits.shape[0], dtype=np.float64)[0]
 
     if top_p is not None and 0.0 < float(top_p) < 1.0:
-        cdf = torch.cumsum(probs, dim=-1)
-        keep = cdf <= float(top_p)
-        keep[0] = True
-        # Include the token that crosses top_p threshold
-        if keep.sum().item() < probs.numel():
-            keep[int(keep.sum().item())] = True
-        probs = probs[keep]
-        ids_s = ids_s[keep]
-        probs = probs / probs.sum()
+        cdf = np.cumsum(probs)
+        n_keep = int(np.sum(cdf <= float(top_p)))
+        if n_keep < probs.shape[0]:
+            n_keep = max(1, n_keep + 1)
+        probs = probs[:n_keep]
+        ids_s = ids_s[:n_keep]
+        probs = probs / float(probs.sum())
 
-    pick = int(torch.multinomial(probs, num_samples=1, generator=gen).item())
-    return int(ids_s[pick].item())
+    return ids_s, probs
 
 
-def release_dec1_traces(dec1, mesh, m=None):
-    for _, (tids, _) in list(dec1.traces.items()):
-        for tid in tids:
-            ttnn.release_trace(mesh, tid)
-    dec1.traces.clear()
-    if m is not None:
-        for p in m.pools:
-            if p is not None and getattr(p, "_out1", None) is not None:
-                ttnn.deallocate(p._out1)
-                p._out1 = None
+def _choice_from_dist(ids_arr: np.ndarray, probs_arr: np.ndarray, rng: np.random.Generator) -> int:
+    total = float(probs_arr.sum())
+    if total <= 0.0 or ids_arr.shape[0] <= 1:
+        return int(ids_arr[0])
+    cdf = np.cumsum(probs_arr)
+    idx = int(np.searchsorted(cdf, float(rng.random()) * total, side="right"))
+    return int(ids_arr[min(idx, int(ids_arr.shape[0]) - 1)])
+
+
+def speculative_verify_sample(
+    prop,
+    vals_all: np.ndarray,
+    ids_all: np.ndarray,
+    temperature: float,
+    top_p: float,
+    top_k: int,
+    repetition_penalty: float,
+    seen_ids: set[int] | None,
+    rng: np.random.Generator,
+) -> tuple[list[int], int]:
+    """Exact speculative rejection sampling over a DFlash2 draft block."""
+    accepted: list[int] = []
+    for j, d_tok in enumerate(prop):
+        d_id = int(d_tok)
+        ids_j, probs_j = target_dist_from_topk(
+            vals_all[j], ids_all[j], temperature, top_p, top_k, repetition_penalty, seen_ids,
+        )
+        matches = np.nonzero(ids_j == d_id)[0]
+        p_d = float(probs_j[matches[0]]) if matches.size > 0 else 0.0
+        if p_d > 0.0 and (p_d >= 1.0 or float(rng.random()) < p_d):
+            accepted.append(d_id)
+            if seen_ids is not None:
+                seen_ids.add(d_id)
+            continue
+        if matches.size > 0:
+            probs_rem = probs_j.copy()
+            probs_rem[matches[0]] = 0.0
+        else:
+            probs_rem = probs_j
+        t_new = int(ids_j[0]) if float(probs_rem.sum()) <= 1e-12 else _choice_from_dist(ids_j, probs_rem, rng)
+        accepted.append(t_new)
+        if seen_ids is not None:
+            seen_ids.add(t_new)
+        return accepted, j + 1
+
+    ids_b, probs_b = target_dist_from_topk(
+        vals_all[len(prop)], ids_all[len(prop)], temperature, top_p, top_k, repetition_penalty, seen_ids,
+    )
+    t_bonus = _choice_from_dist(ids_b, probs_b, rng)
+    accepted.append(t_bonus)
+    if seen_ids is not None:
+        seen_ids.add(t_bonus)
+    return accepted, len(prop) + 1
 
 
 class Qwen4Engine:
-    def __init__(self):
+    def __init__(self) -> None:
         self.lock = threading.Lock()
-        self._job_q = queue.Queue()
+        self._job_q: queue.Queue = queue.Queue()
         self.ready = False
+        self.max_ctx = 0
         self.dram_gb = 0.0
+        self.dram_total_gb = 0.0
+        self.headroom_gb = DRAM_HEADROOM_GB
         self.load_s = 0.0
-        self.active_trace = None  # None | "df2" | "sample"
+        self._trace_depth_cap = 0
+        self.pf = None
         self.req_count = 0
 
         t0 = time.perf_counter()
@@ -206,50 +635,146 @@ class Qwen4Engine:
                 248046,
             ) if x is not None
         }
-        log(f"Loading Qwen4-35B-A3B TP2 on Cards {os.environ.get('TT_VISIBLE_DEVICES', '0,3')} (MAX_CTX={MAX_CTX})...")
+        cards_str = os.environ.get("TT_VISIBLE_DEVICES", "0,3")
+        log(f"Loading Qwen4-35B-A3B ND={ND} quant={QUANT_MODE} on Cards {cards_str} (MAX_CTX={SERVE_MAX_CTX_RAW}, headroom={DRAM_HEADROOM_GB} GB)...")
         self.mc = ft.MeshCtx(trace_mb=int(os.environ.get("TRACE_MB", "96")))
-        self.m = ft.TPModel(self.mc, sessions=1, max_ctx=MAX_CTX, kv_fmt="bf16", chunk=CHUNK, counts=None)
+        self.m = ft.TPModel(self.mc, sessions=1, max_ctx=0, kv_fmt="bf16", chunk=CHUNK, counts=None)
         self.dec1 = TPDecoder(self.m)
         self.ver = DF2Verify(self.m, self.dec1.lmh_ink, R=8, gdn_hifi2=True)
         self.drafter = FastDFlash2Runner(
             self.mc.mesh, self.dec1.lmh_ink, vocab_real=C_.VOCAB,
-            ckpt_path="/models/df2/model.safetensors", maxc=DF2_MAXC,
+            ckpt_path=os.environ.get("DF2_CKPT", "/models/df2/model.safetensors"), maxc=DF2_MAXC, mc=self.mc,
         )
 
-        # Capture commit traces, drafter trace, and default unified DF2 verify trace!
+        req_ctx = "auto" if SERVE_MAX_CTX_RAW in ("", "auto", "0") else int(SERVE_MAX_CTX_RAW)
+        kv_info = self.m.alloc_long_kv(
+            max_ctx=req_ctx,
+            chunk=CHUNK,
+            headroom_gb=DRAM_HEADROOM_GB,
+            max_cap=MAX_CTX_CAP,
+            steps_to_refresh=[self.dec1.st] + list(self.ver.st_long),
+        )
+        self.max_ctx = int(kv_info["max_ctx"])
+        self.dram_total_gb = round(kv_info["total_gb"], 2)
+        self.headroom_gb = round(kv_info["headroom_gb"], 2)
+        self._pt_cap = max(1, self.max_ctx // KV_PAGE_TOKENS)
+        self._phys_pages = (
+            min(self._pt_cap, PREFIX_MAX_PAGES_RAW) if PREFIX_MAX_PAGES_RAW > 0 else self._pt_cap
+        )
+        self.prefix_cache_enabled = PREFIX_CACHE_ENABLED
+        self.ptree = (
+            PagedPrefixTree(self._phys_pages, max_gdn_ckpts=PREFIX_MAX_GDN_CKPTS)
+            if self.prefix_cache_enabled
+            else None
+        )
+        self._install_page_table(list(range(self._pt_cap)))
+        log(
+            f"Allocated paged KV MAX_CTX={self.max_ctx} ({self._phys_pages}x{KV_PAGE_TOKENS}t pages, "
+            f"prefix_cache={'on' if self.prefix_cache_enabled else 'off'}) | "
+            f"free_before={kv_info['free_before_gb']:.2f} GB | kv_alloc={kv_info['kv_alloc_gb']:.2f} GB "
+            f"| headroom={self.headroom_gb:.2f} GB ({kv_info['dram_after_gb']:.2f}/{self.dram_total_gb:.2f} GB/card)"
+        )
+
         log("Running startup kernel warmup & trace capture...")
         self.m.reset(0)
+        if ND > 1:
+            for c_b in (32,) + PREFILL_BUCKETS:
+                _z_ar = ttnn.zeros([1, 1, c_b, C_.H], dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh)
+                _out_ar = self.mc.allreduce(_z_ar)
+                ttnn.deallocate(_z_ar)
+                ttnn.deallocate(_out_ar)
+            if os.environ.get("PFL_RS_BF8", "0") == "1":
+                for c_b in (32, 4096, 6144, 8192):
+                    _z_bf8 = ttnn.zeros([1, 1, c_b, C_.H], dtype=ttnn.bfloat8_b, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh)
+                    _out_bf8 = self.mc.allreduce(_z_bf8)
+                    ttnn.deallocate(_z_bf8)
+                    ttnn.deallocate(_out_bf8)
+            if ND == 2 and os.environ.get("PFL_SP_HC", "0") == "1":
+                for c_b in (4096, 6144, 8192):
+                    for _dt in (ttnn.bfloat16, ttnn.bfloat8_b):
+                        _z_rs = ttnn.zeros([1, 1, c_b, C_.H], dtype=_dt, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh)
+                        _out_rs = self.mc.reduce_scatter_seq(_z_rs)
+                        ttnn.deallocate(_z_rs)
+                        ttnn.deallocate(_out_rs)
+                        _z_ag = ttnn.zeros([1, 1, c_b // ND, C_.H], dtype=_dt, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh)
+                        _out_ag = self.mc.allgather_seq(_z_ag)
+                        ttnn.deallocate(_z_ag)
+                        ttnn.deallocate(_out_ag)
+                    _z_sh = ttnn.zeros([1, C_.HC, c_b, C_.H], dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh)
+                    _out_sh = self.mc.shard_h_seq(_z_sh)
+                    ttnn.deallocate(_z_sh)
+                    ttnn.deallocate(_out_sh)
+                for _shp in ([1, 1, 32, C_.H], [1, C_.HC, 32, C_.H]):
+                    _z_t = ttnn.zeros(_shp, dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh)
+                    _out_t = self.mc.allgather_seq(_z_t)
+                    ttnn.deallocate(_z_t)
+                    ttnn.deallocate(_out_t)
+            ttnn.synchronize_device(self.mc.mesh)
+
+        _t_pw = time.perf_counter()
+        log("Running pre-trace Phase-4 prefill warmup across buckets...")
+        _pf = self._get_pf()
+        for c_b in PREFILL_BUCKETS:
+            self.m.reset(0)
+            _pf.prefill(0, 0, [100] * c_b, c_b)
+        # Immediately run one sparse QSA chunk after C=CHUNK (no reset) so sparse scratch/caches pre-allocate before traces.
+        _pf.prefill(0, CHUNK, [100] * CHUNK, CHUNK)
+        # Warm start=CHUNK sparse path across all remaining buckets so resumed suffix chunks never lazy-alloc after traces.
+        for c_b in PREFILL_BUCKETS:
+            if c_b != CHUNK:
+                self.m.reset(0)
+                _pf.prefill(0, CHUNK, [100] * c_b, c_b)
+        # Warm partial-chunk paths (is_partial=True, sp_l0=False) on SP buckets so _ple_cq1_bufs/GDN partial helpers pre-allocate before traces.
+        for c_b in (4096, 6144, 8192):
+            if c_b in PREFILL_BUCKETS:
+                self.m.reset(0)
+                _pf.arm_tail_taps(min(c_b - 64, SEED_TAIL_N))
+                _pf.prefill(0, 0, [100] * c_b, c_b - 64)
+                _pf.take_prefill_taps()
+        if 4096 in PREFILL_BUCKETS:
+            self.m.reset(0)
+            _pf.arm_tail_taps(min(4096 - 64, SEED_TAIL_N))
+            _pf.prefill(0, CHUNK, [100] * 4096, 4096 - 64)
+            _pf.take_prefill_taps()
+        self.m.reset(0)
+        ttnn.synchronize_device(self.mc.mesh)
+        log(
+            f"Prefill prewarm done in {time.perf_counter() - _t_pw:.1f}s "
+            f"| DRAM={self.m._dram():.2f}/{self.dram_total_gb:.2f} GiB/card"
+        )
+
         self.ver.sync_after_prefill(0)
         self.ver.capture_commit_traces_once(warm_eager=True)
         self.drafter.load_prompt_taps(torch.zeros(1, 1, 1, 5 * C_.H, dtype=torch.bfloat16), 1)
         self.drafter.warmup_and_capture(tap_bufs=self.ver.tap_bufs)
         self.drafter.reset_ctx()
-        self.ver.set_long_depth_and_recapture(0, sample_tok=100)
-        self.active_trace = "df2"
+        self._ensure_df2_trace(depth_cap=4096)
         self.m.reset(0)
         self.ver.sync_after_prefill(0)
         ttnn.synchronize_device(self.mc.mesh)
 
-        # Quick 2-second main-thread self-test of BOTH modes (DF2 greedy + Top-128 sampling)
-        log("Running startup self-test (DF2 greedy + Top-128 sampling)...")
+        log(f"Running startup self-test (DFlash2 greedy + speculative Top-{ND * max(1, self.ver._ver_topk)} sampling)...")
         _st_ids = self.tok.encode(format_chat_prompt([{"role": "user", "content": "Say hello in 3 words."}], False)).ids
         _t_df2 = "".join(d for d, _, _ in self._generate_stream_main(_st_ids, max_tokens=12, temperature=0.0))
-        _t_smp = "".join(d for d, _, _ in self._generate_stream_main(_st_ids, max_tokens=10, temperature=0.8))
-        log(f"Self-test OK | df2={_t_df2!r} | sample={_t_smp!r}")
-        # Re-arm DF2 trace as default ready state
-        self._ensure_df2_trace()
+        _t_smp = "".join(d for d, _, _ in self._generate_stream_main(_st_ids, max_tokens=12, temperature=0.8))
+        log(f"Self-test OK | df2_greedy={_t_df2!r} | df2_sample={_t_smp!r}")
+
+        self._ensure_df2_trace(depth_cap=4096)
         self.m.reset(0)
         self.ver.sync_after_prefill(0)
         ttnn.synchronize_device(self.mc.mesh)
+        if self.prefix_cache_enabled:
+            self.ptree = PagedPrefixTree(self._phys_pages, max_gdn_ckpts=PREFIX_MAX_GDN_CKPTS)
+        self._install_page_table(list(range(self._pt_cap)))
 
         self.dram_gb = round(self.m._dram(), 2)
         self.load_s = round(time.perf_counter() - t0, 1)
         self.ready = True
-        log(f"READY in {self.load_s}s | DRAM={self.dram_gb} GiB/card | MAX_CTX={MAX_CTX} | Listening on {HOST}:{PORT}")
+        log(f"READY in {self.load_s}s | ND={ND} quant={QUANT_MODE} | DRAM={self.dram_gb}/{self.dram_total_gb} GiB/card | MAX_CTX={self.max_ctx} | Listening on {HOST}:{PORT}")
 
     def submit_generate(self, **kwargs):
         """Thread-safe bridge: enqueue request for main-thread TT-Metal execution and stream results back."""
-        out_q = queue.Queue()
+        out_q: queue.Queue = queue.Queue()
         cancel_ev = threading.Event()
         self._job_q.put((kwargs, out_q, cancel_ev))
         try:
@@ -264,65 +789,146 @@ class Qwen4Engine:
         finally:
             cancel_ev.set()
 
-    def run_worker_loop(self):
+    def run_worker_loop(self) -> None:
         """Main-thread GPU worker loop (keeps 100% of TT-Metal calls on the MeshDevice owner thread)."""
         while True:
             job = self._job_q.get()
             if job is None:
                 break
             kwargs, out_q, cancel_ev = job
+            if cancel_ev.is_set():
+                out_q.put(("done", None))
+                continue
             try:
                 for item in self._generate_stream_main(cancel_ev=cancel_ev, **kwargs):
                     out_q.put(("item", item))
                     if cancel_ev.is_set():
                         break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
                 out_q.put(("err", e))
             finally:
                 out_q.put(("done", None))
 
-    def _release_all_step_traces(self):
-        release_dec1_traces(self.dec1, self.mc.mesh, m=self.m)
+    def _get_pf(self) -> TPPrefillB:
+        if self.pf is None:
+            for pool in self.m.pools:
+                if pool is not None and not hasattr(pool, "gu"):
+                    pool.gu = SimpleNamespace(K=2048, N=1024)
+                    pool.dn = SimpleNamespace(K=512, N=2048)
+            pf = TPPrefillB(self.m)
+            if hasattr(pf, "dm") and hasattr(pf.dm, "_native_w"):
+                for L, pool in enumerate(self.m.pools):
+                    if pool is not None and hasattr(pool, "native_w"):
+                        pf.dm._native_w[L] = pool.native_w
+            self.pf = pf
+        return self.pf
+
+    def _install_page_table(self, logical_to_phys) -> None:
+        fl_long_bf8_hooks.set_model_page_table(self.m, logical_to_phys)
+
+    def _zero_idx_ring(self) -> None:
+        for lay in getattr(self.m, "layers", ()):
+            if lay.get("type") == "full_attention":
+                lb = getattr(lay["mix"], "_long_bf8", None)
+                if lb is not None and lb.idx_store is not None and hasattr(lb.idx_store, "zero_ring"):
+                    lb.idx_store.zero_ring()
+
+    def _prefill_chunks(self, ids_prefix: list[int], cancel_ev=None):
         self.ver.release_step_traces()
-        self.active_trace = None
-
-    def _ensure_df2_trace(self):
-        if self.active_trace == "sample":
-            release_dec1_traces(self.dec1, self.mc.mesh, m=self.m)
-            self.active_trace = None
-        if self.ver._tid_all is None:
-            self.ver.set_long_depth_and_recapture(int(self.m.pos[0]), sample_tok=100)
-            self.active_trace = "df2"
-
-    def _ensure_sample_ready(self):
-        if self.active_trace == "df2":
-            self.ver.release_step_traces()
-            self.active_trace = None
-
-    def _prefill_chunks(self, ids_prefix, capture_tail_taps=False):
-        """Prefill 128-aligned prefix via TPPrefillB (releases step traces first for zero L1 clash)."""
-        n_pf = len(ids_prefix)
-        assert n_pf > 0 and n_pf % 128 == 0
-        self._release_all_step_traces()
-        taps = None
-        taps_n = 0
-        pos = 0
-        while pos < n_pf:
-            rem = n_pf - pos
-            take = min(CHUNK, rem)
-            is_last = (pos + take == n_pf)
-            if is_last and capture_tail_taps:
-                self.pf.arm_tail_taps(SEED_TAIL_N)
-            ch_ids = ids_prefix[pos:pos + take]
-            if take < CHUNK:
-                ch_ids = ch_ids + [0] * (CHUNK - take)
-            self.pf.prefill(0, pos, ch_ids, take)
-            if is_last and capture_tail_taps:
-                taps, taps_n, _ = self.pf.take_prefill_taps()
-            pos += take
+        self.m.reset(0)
+        pf = self._get_pf()
+        n_tot = len(ids_prefix)
+        for st in range(0, n_tot, CHUNK):
+            if cancel_ev is not None and cancel_ev.is_set():
+                pf.release_prefill_taps()
+                return None, 0
+            ch = [int(x) for x in ids_prefix[st:st + CHUNK]]
+            take = len(ch)
+            c_rows = next((b for b in PREFILL_BUCKETS if b >= take), CHUNK)
+            is_last = (st + CHUNK >= n_tot)
+            if is_last:
+                pf.arm_tail_taps(min(n_tot, SEED_TAIL_N))
+            if c_rows > take:
+                ch = ch + [ch[-1]] * (c_rows - take)
+            pf.prefill(0, st, ch, take)
         ttnn.synchronize_device(self.mc.mesh)
-        return taps, taps_n
+        pf_taps, pf_taps_n, _ = pf.take_prefill_taps()
+        return pf_taps, pf_taps_n
+
+    def _prefill_suffix(
+        self,
+        ids_all: list[int],
+        start_tok: int,
+        end_pf: int,
+        ckpt_pages: set[int],
+        lease,
+        cancel_ev=None,
+    ):
+        """Prefill `[start_tok .. end_pf)`, saving GDN+PLE checkpoints at `ckpt_pages` boundaries."""
+        self.ver.release_step_traces()
+        if start_tok == 0:
+            self.m.reset(0)
+        pf = self._get_pf()
+        stops = sorted({p * KV_PAGE_TOKENS for p in ckpt_pages if start_tok < p * KV_PAGE_TOKENS < end_pf} | {end_pf})
+        cur_pos = start_tok
+        for stop_pos in stops:
+            while cur_pos < stop_pos:
+                if cancel_ev is not None and cancel_ev.is_set():
+                    pf.release_prefill_taps()
+                    return None, 0
+                rem_seg = stop_pos - cur_pos
+                if rem_seg >= CHUNK:
+                    take = CHUNK
+                    c_rows = CHUNK
+                elif stop_pos < end_pf:
+                    take = max((b for b in PREFILL_BUCKETS if b <= rem_seg), default=rem_seg)
+                    c_rows = next((b for b in PREFILL_BUCKETS if b >= take), CHUNK)
+                else:
+                    take = rem_seg
+                    c_rows = next((b for b in PREFILL_BUCKETS if b >= take), CHUNK)
+                is_very_last = (cur_pos + take >= end_pf)
+                ch = [int(x) for x in ids_all[cur_pos:cur_pos + take]]
+                if is_very_last:
+                    pf.arm_tail_taps(min(end_pf, SEED_TAIL_N))
+                if c_rows > len(ch):
+                    ch = ch + [ch[-1]] * (c_rows - len(ch))
+                pf.prefill(0, cur_pos, ch, take)
+                cur_pos += take
+
+            if stop_pos % KV_PAGE_TOKENS == 0:
+                up_pages = stop_pos // KV_PAGE_TOKENS
+                if up_pages in ckpt_pages:
+                    ttnn.synchronize_device(self.mc.mesh)
+                    self.ptree.commit_full_pages(
+                        lease,
+                        ids_all,
+                        up_to_pages=up_pages,
+                        ckpt_pages={up_pages},
+                        save_ckpt_fn=lambda _k, _p: extract_gdn_ple_state(self.m, session=0),
+                    )
+                    self._install_page_table(lease.logical_to_phys)
+
+        ttnn.synchronize_device(self.mc.mesh)
+        pf_taps, pf_taps_n, _ = pf.take_prefill_taps()
+        full_pf_pages = end_pf // KV_PAGE_TOKENS
+        if full_pf_pages > lease.committed_pages:
+            self.ptree.commit_full_pages(lease, ids_all, up_to_pages=full_pf_pages)
+            self._install_page_table(lease.logical_to_phys)
+        return pf_taps, pf_taps_n
+
+    def _ensure_df2_trace(self, depth_cap: int = 4096) -> bool:
+        has_trace = (self.ver._tid_all is not None) or (self.ver._tid0 is not None)
+        need_recap = (
+            (not has_trace)
+            or (depth_cap > self._trace_depth_cap)
+            or (depth_cap <= 8192 and self._trace_depth_cap > 32768)
+        )
+        if need_recap:
+            self.ver.set_long_depth_and_recapture(depth_cap, sample_tok=100)
+            self._trace_depth_cap = depth_cap
+            return True
+        return False
 
     def _generate_stream_main(
         self,
@@ -335,7 +941,7 @@ class Qwen4Engine:
         stop=None,
         seed=None,
         cancel_ev=None,
-        _dbg=False,
+        sys_boundary_pages: int = 0,
     ):
         """Generator yielding (delta_text, finish_reason, stats_dict_or_None)."""
         if stop is None:
@@ -345,29 +951,37 @@ class Qwen4Engine:
         else:
             stop_list = [str(s) for s in stop if s]
 
-        max_tokens = max(1, min(int(max_tokens), MAX_CTX - len(prompt_ids) - 16))
+        max_ctx_lim = self._phys_pages * KV_PAGE_TOKENS if self.ptree is not None else self.max_ctx
+        max_tokens = max(1, min(int(max_tokens), max_ctx_lim - len(prompt_ids) - 16))
         if len(prompt_ids) == 0:
             prompt_ids = [self.tok.token_to_id("<|im_start|>") or 1]
-        if len(prompt_ids) >= MAX_CTX - 32:
-            raise ValueError(f"Prompt length {len(prompt_ids)} exceeds server MAX_CTX {MAX_CTX}")
+        if len(prompt_ids) >= max_ctx_lim - 32:
+            raise ValueError(f"Prompt length {len(prompt_ids)} exceeds server MAX_CTX {max_ctx_lim}")
 
         use_greedy_df2 = (float(temperature) <= 0.05) and (float(repetition_penalty) == 1.0)
+        mode_name = "dflash2_greedy" if use_greedy_df2 else f"dflash2_sample_topk{ND * max(1, self.ver._ver_topk)}"
         rng = None
-        if not use_greedy_df2 and seed is not None:
-            rng = torch.Generator()
-            rng.manual_seed(int(seed))
+        if not use_greedy_df2:
+            rng = np.random.default_rng(int(seed)) if seed is not None else np.random.default_rng()
+
+        needed_depth = min(max_ctx_lim - 256, max(len(prompt_ids) + max_tokens + 64, 4096))
 
         with self.lock:
             self.req_count += 1
             req_id = self.req_count
+            p_len = len(prompt_ids)
+            log(f"req#{req_id} START mode={mode_name} P={p_len} max_tok={max_tokens}")
             t_req0 = time.perf_counter()
-            self.m.reset(0)
 
             gen_ids = []
             prev_text = ""
             finish_reason = None
             al_sum = 0
             df2_steps = 0
+            hit_tok = 0
+            evict_before = self.ptree.stats()["evictions"] if self.ptree is not None else 0
+            shared_before = self.ptree.stats()["shared_stops"] if self.ptree is not None else 0
+            lease = None
 
             def emit_tokens(new_toks):
                 nonlocal prev_text, finish_reason
@@ -379,15 +993,13 @@ class Qwen4Engine:
                     if len(gen_ids) >= max_tokens:
                         finish_reason = "length"
                         break
-                full_text = self.tok.decode(gen_ids, skip_special_tokens=True)
-                # Check stop strings
+                full_text = _decode_gen_tokens(self.tok, gen_ids)
                 for st in stop_list:
                     idx = full_text.find(st)
                     if idx != -1:
                         full_text = full_text[:idx]
                         finish_reason = "stop"
                         break
-                # Avoid emitting trailing UTF-8 replacement char until multi-byte sequence finishes
                 if finish_reason is None and full_text.endswith("\ufffd"):
                     safe_text = full_text[:-1]
                 else:
@@ -397,29 +1009,112 @@ class Qwen4Engine:
                     prev_text = safe_text
                 return delta
 
-            if use_greedy_df2:
-                # ---- FAST DFLASH2 M=8 GREEDY MODE (~180-250 tok/s) ----
+            try:
                 t_pf0 = time.perf_counter()
-                tail_ids = prompt_ids
+                if self.ptree is not None:
+                    match = self.ptree.match_prefix(prompt_ids)
+                    snap = self.ptree.get_gdn_ckpt(match.ckpt_key) if match.ckpt_hit_pages > 0 else None
+                    start_pages = match.ckpt_hit_pages if (match.ckpt_hit_pages > 0 and snap is not None) else 0
+                    start_tok = start_pages * KV_PAGE_TOKENS
+                    hit_tok = start_tok
+                    init_pages = max(1, (p_len + min(max_tokens, 512) + KV_PAGE_TOKENS - 1) // KV_PAGE_TOKENS)
+                    lease = self.ptree.acquire_for_request(prompt_ids, init_pages, match=match)
+                    self._install_page_table(lease.logical_to_phys)
 
-                self.ver.sync_after_prefill(0)
-                self._ensure_df2_trace()
-                self.m.reset(0)
-                self.ver.sync_after_prefill(0)
+                    rem = p_len - start_tok
+                    n_full = (p_len - 1) // KV_PAGE_TOKENS
+                    use_chunked = (start_tok == 0 and p_len >= PREFILL_CHUNK_THRESH) or (start_tok > 0 and rem >= 256)
 
-                sctx = DF2SlidingCtx(self.drafter, keep_w=self.drafter.maxc // 2, track_ring=True)
+                    if use_chunked:
+                        if start_tok > 0:
+                            restore_gdn_ple_state(self.m, snap, prompt_ids[:start_tok], session=0)
+                        ckpt_set: set[int] = set()
+                        if sys_boundary_pages and start_pages < sys_boundary_pages <= n_full:
+                            ckpt_set.add(int(sys_boundary_pages))
+                        if match.kv_hit_pages and start_pages < match.kv_hit_pages <= n_full:
+                            ckpt_set.add(int(match.kv_hit_pages))
+                        if PREFIX_CKPT_STRIDE > 0:
+                            for cp in range(start_pages + PREFIX_CKPT_STRIDE, n_full + 1, PREFIX_CKPT_STRIDE):
+                                ckpt_set.add(cp)
+                        if n_full > start_pages:
+                            ckpt_set.add(n_full)
 
-                # Feed prompt in fast R=8 traced batches
+                        if n_full > start_pages and (p_len - n_full * KV_PAGE_TOKENS) < 256:
+                            end_pf = n_full * KV_PAGE_TOKENS
+                        else:
+                            end_pf = start_tok + ((rem - 1) // 128) * 128
+
+                        pf_taps, pf_taps_n = self._prefill_suffix(
+                            prompt_ids, start_tok, end_pf, ckpt_set, lease, cancel_ev=cancel_ev,
+                        )
+                        if cancel_ev and cancel_ev.is_set():
+                            if pf_taps is not None:
+                                for t_dev in pf_taps:
+                                    ttnn.deallocate(t_dev)
+                            log(f"req#{req_id} CANCELLED during prefill after {time.perf_counter() - t_req0:.2f}s")
+                            yield "", "stop", {"cancelled": True, "prompt_tokens": p_len, "completion_tokens": 0, "total_tokens": p_len}
+                            return
+                        tail_ids = prompt_ids[end_pf:]
+                        recap = self._ensure_df2_trace(depth_cap=needed_depth)
+                        if recap and end_pf > 0 and (end_pf % 64 == 0):
+                            self._zero_idx_ring()
+                        self.ver.sync_after_prefill(0)
+                        sctx = DF2SlidingCtx(self.drafter, keep_w=self.drafter.maxc // 2, track_ring=True)
+                        if pf_taps is not None:
+                            if pf_taps_n > 0:
+                                sctx.seed_from_prefill_dev(pf_taps, pf_taps_n)
+                            for t_dev in pf_taps:
+                                ttnn.deallocate(t_dev)
+                    else:
+                        tail_ids = prompt_ids[start_tok:]
+                        if start_tok > 0:
+                            self.m.pos[0] = start_tok
+                            self._ensure_df2_trace(depth_cap=needed_depth)
+                            restore_gdn_ple_state(self.m, snap, prompt_ids[:start_tok], session=0)
+                        else:
+                            self._ensure_df2_trace(depth_cap=needed_depth)
+                            self.m.reset(0)
+                        self.ver.sync_after_prefill(0)
+                        sctx = DF2SlidingCtx(self.drafter, keep_w=self.drafter.maxc // 2, track_ring=True)
+                else:
+                    if p_len >= PREFILL_CHUNK_THRESH:
+                        n_pf = ((p_len - 1) // 128) * 128
+                        pf_taps, pf_taps_n = self._prefill_chunks(prompt_ids[:n_pf], cancel_ev=cancel_ev)
+                        if cancel_ev and cancel_ev.is_set():
+                            if pf_taps is not None:
+                                for t_dev in pf_taps:
+                                    ttnn.deallocate(t_dev)
+                            log(f"req#{req_id} CANCELLED during prefill after {time.perf_counter() - t_req0:.2f}s")
+                            yield "", "stop", {"cancelled": True, "prompt_tokens": p_len, "completion_tokens": 0, "total_tokens": p_len}
+                            return
+                        tail_ids = prompt_ids[n_pf:]
+                        self._ensure_df2_trace(depth_cap=needed_depth)
+                        self.ver.sync_after_prefill(0)
+                        sctx = DF2SlidingCtx(self.drafter, keep_w=self.drafter.maxc // 2, track_ring=True)
+                        if pf_taps is not None:
+                            if pf_taps_n > 0:
+                                sctx.seed_from_prefill_dev(pf_taps, pf_taps_n)
+                            for t_dev in pf_taps:
+                                ttnn.deallocate(t_dev)
+                    else:
+                        tail_ids = prompt_ids
+                        self._ensure_df2_trace(depth_cap=needed_depth)
+                        self.m.reset(0)
+                        self.ver.sync_after_prefill(0)
+                        sctx = DF2SlidingCtx(self.drafter, keep_w=self.drafter.maxc // 2, track_ring=True)
+
                 cur_anchor = int(tail_ids[-1])
                 off = 0
                 n_tail = len(tail_ids)
+                last_k_real = 1
                 while off < n_tail:
+                    if lease is not None and (int(self.m.pos[0]) + 16) >= len(lease.logical_to_phys) * KV_PAGE_TOKENS:
+                        self.ptree.grow_lease(lease, extra_pages=1)
+                        self._install_page_table(lease.logical_to_phys)
                     batch = tail_ids[off:off + 8]
                     k_real = len(batch)
-                    if k_real < 8:
-                        batch_pad = batch + [batch[-1]] * (8 - k_real)
-                    else:
-                        batch_pad = batch
+                    last_k_real = k_real
+                    batch_pad = batch + [batch[-1]] * (8 - k_real) if k_real < 8 else batch
                     v_ids = self.ver.step(batch_pad, trace=True)
                     self.ver.commit(k_real, trace=True)
                     sctx.append(self.ver.tap_bufs, k_real, trace=True, update_rope=True)
@@ -428,25 +1123,51 @@ class Qwen4Engine:
                 ttnn.synchronize_device(self.mc.mesh)
                 prefill_s = time.perf_counter() - t_pf0
 
-                # Emit first generated token!
                 t_dec0 = time.perf_counter()
+                seen = None
+                if not use_greedy_df2:
+                    seen = set(int(x) for x in prompt_ids[-256:])
+                    if self.ver._last_topk is not None:
+                        vals_all, ids_all = self.ver._last_topk
+                        ids_0, probs_0 = target_dist_from_topk(
+                            vals_all[last_k_real - 1], ids_all[last_k_real - 1],
+                            temperature=temperature, top_p=top_p, top_k=top_k,
+                            repetition_penalty=repetition_penalty, seen_ids=seen,
+                        )
+                        cur_anchor = _choice_from_dist(ids_0, probs_0, rng)
+                    seen.add(cur_anchor)
+
                 delta0 = emit_tokens([cur_anchor])
                 if delta0:
                     yield delta0, None, None
 
-                # Speculative DFlash2 M=8 decode loop!
                 while finish_reason is None and not (cancel_ev and cancel_ev.is_set()):
+                    if lease is not None and (int(self.m.pos[0]) + 16) >= len(lease.logical_to_phys) * KV_PAGE_TOKENS:
+                        try:
+                            self.ptree.grow_lease(lease, extra_pages=1)
+                            self._install_page_table(lease.logical_to_phys)
+                        except RuntimeError:
+                            finish_reason = "length"
+                            break
                     prop = sctx.draft(cur_anchor, self.m.embed, trace=True)
                     v_ids = self.ver.step([cur_anchor] + prop, trace=True)
-                    keep = 1
-                    for k_i in range(len(prop)):
-                        if v_ids[k_i] == prop[k_i]:
-                            keep += 1
-                        else:
-                            break
+                    if use_greedy_df2 or self.ver._last_topk is None:
+                        keep = 1
+                        for k_i in range(len(prop)):
+                            if v_ids[k_i] == prop[k_i]:
+                                keep += 1
+                            else:
+                                break
+                        accepted = [int(v_ids[k_i]) for k_i in range(keep)]
+                    else:
+                        vals_all, ids_all = self.ver._last_topk
+                        accepted, keep = speculative_verify_sample(
+                            prop, vals_all, ids_all,
+                            temperature=temperature, top_p=top_p, top_k=top_k,
+                            repetition_penalty=repetition_penalty, seen_ids=seen, rng=rng,
+                        )
                     self.ver.commit(keep, trace=True)
                     sctx.append(self.ver.tap_bufs, keep, trace=True, update_rope=False)
-                    accepted = [int(v_ids[k_i]) for k_i in range(keep)]
                     cur_anchor = accepted[-1]
                     al_sum += keep
                     df2_steps += 1
@@ -456,78 +1177,51 @@ class Qwen4Engine:
 
                 ttnn.synchronize_device(self.mc.mesh)
                 decode_s = max(1e-6, time.perf_counter() - t_dec0)
-                mode_name = "dflash2_greedy"
-            else:
-                # ---- CREATIVE TOP-128 SAMPLING MODE (Plain M=1, ~58-60 tok/s) ----
-                t_pf0 = time.perf_counter()
-                self._ensure_sample_ready()
-                tail_ids = prompt_ids
 
-                self.m.use_session(0, "fast")
-                # Ensure dec1 trace is captured cleanly (1 eager warmup on token 0 if not yet traced)
-                need_cap = (0, True) not in self.dec1.traces
-                for idx_t, tid in enumerate(tail_ids):
-                    use_tr = not (need_cap and idx_t == 0)
-                    self.dec1.step(0, int(tid), trace=use_tr)
-                    if need_cap and idx_t == 0:
-                        need_cap = False
-                self.active_trace = "sample"
-                ttnn.synchronize_device(self.mc.mesh)
-                prefill_s = time.perf_counter() - t_pf0
-
-                t_dec0 = time.perf_counter()
-                seen = set(prompt_ids[-256:])
-                cur_tok = sample_from_topk(
-                    self.dec1._last_topk, temperature=temperature, top_p=top_p,
-                    top_k=top_k, repetition_penalty=repetition_penalty, seen_ids=seen, gen=rng,
+                full_text = _decode_gen_tokens(self.tok, gen_ids)
+                for st in stop_list:
+                    idx = full_text.find(st)
+                    if idx != -1:
+                        full_text = full_text[:idx]
+                        break
+                rem_delta = full_text[len(prev_text):] if len(full_text) > len(prev_text) else ""
+                n_comp = len(gen_ids)
+                new_tok = p_len - hit_tok
+                pt_stats = self.ptree.stats() if self.ptree is not None else {}
+                stats = dict(
+                    mode=mode_name,
+                    quant=QUANT_MODE,
+                    nd=ND,
+                    prompt_tokens=p_len,
+                    cached_tokens=hit_tok,
+                    new_prompt_tokens=new_tok,
+                    completion_tokens=n_comp,
+                    total_tokens=p_len + n_comp,
+                    prefill_s=round(prefill_s, 3),
+                    prefill_tok_s=round(p_len / max(1e-6, prefill_s), 1),
+                    decode_s=round(decode_s, 3),
+                    decode_tok_s=round(n_comp / max(1e-6, decode_s), 2),
+                    mean_al=round(al_sum / df2_steps, 2) if df2_steps > 0 else 1.0,
+                    total_s=round(time.perf_counter() - t_req0, 3),
                 )
-                seen.add(cur_tok)
-                delta0 = emit_tokens([cur_tok])
-                if delta0:
-                    yield delta0, None, None
-
-                while finish_reason is None and not (cancel_ev and cancel_ev.is_set()):
-                    self.dec1.step(0, cur_tok, trace=True)
-                    cur_tok = sample_from_topk(
-                        self.dec1._last_topk, temperature=temperature, top_p=top_p,
-                        top_k=top_k, repetition_penalty=repetition_penalty, seen_ids=seen, gen=rng,
+                kv_log = ""
+                if self.ptree is not None:
+                    ev_delta = pt_stats["evictions"] - evict_before
+                    sh_delta = pt_stats["shared_stops"] - shared_before
+                    kv_log = (
+                        f" hit_tok={hit_tok} new_tok={new_tok}"
+                        f" kv={pt_stats['tree_pages']}/{pt_stats['total_pages']}"
+                        f" shared={sh_delta} evict={ev_delta}"
                     )
-                    seen.add(cur_tok)
-                    delta = emit_tokens([cur_tok])
-                    if delta:
-                        yield delta, None, None
-
-                ttnn.synchronize_device(self.mc.mesh)
-                decode_s = max(1e-6, time.perf_counter() - t_dec0)
-                mode_name = "sample_topk128"
-
-            # Final flush if anything remained buffered
-            full_text = self.tok.decode(gen_ids, skip_special_tokens=True)
-            for st in stop_list:
-                idx = full_text.find(st)
-                if idx != -1:
-                    full_text = full_text[:idx]
-                    break
-            rem_delta = full_text[len(prev_text):] if len(full_text) > len(prev_text) else ""
-            n_comp = len(gen_ids)
-            stats = dict(
-                mode=mode_name,
-                prompt_tokens=len(prompt_ids),
-                completion_tokens=n_comp,
-                total_tokens=len(prompt_ids) + n_comp,
-                prefill_s=round(prefill_s, 3),
-                prefill_tok_s=round(len(prompt_ids) / max(1e-6, prefill_s), 1),
-                decode_s=round(decode_s, 3),
-                decode_tok_s=round(n_comp / max(1e-6, decode_s), 2),
-                mean_al=round(al_sum / df2_steps, 2) if df2_steps > 0 else 1.0,
-                total_s=round(time.perf_counter() - t_req0, 3),
-            )
-            log(
-                f"req#{req_id} mode={mode_name} P={len(prompt_ids)} C={n_comp} "
-                f"pf={stats['prefill_s']:.2f}s dec={stats['decode_tok_s']:.1f} tok/s "
-                f"AL={stats['mean_al']} fin={finish_reason}"
-            )
-            yield rem_delta, (finish_reason or "stop"), stats
+                log(
+                    f"req#{req_id} mode={mode_name} quant={QUANT_MODE} P={p_len} C={n_comp}"
+                    f"{kv_log} pf={stats['prefill_s']:.2f}s dec={stats['decode_tok_s']:.1f} tok/s"
+                    f" AL={stats['mean_al']} fin={finish_reason}"
+                )
+                yield rem_delta, (finish_reason or "stop"), stats
+            finally:
+                if lease is not None and self.ptree is not None:
+                    self.ptree.release_lease(lease)
 
 
 ENGINE = None
@@ -536,10 +1230,10 @@ ENGINE = None
 class OpenAIHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, fmt, *args):
+    def log_message(self, fmt, *args) -> None:
         pass
 
-    def _send_json(self, code, obj):
+    def _send_json(self, code: int, obj) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -549,7 +1243,7 @@ class OpenAIHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_OPTIONS(self):
+    def do_OPTIONS(self) -> None:
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -557,17 +1251,23 @@ class OpenAIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         path = self.path.split("?")[0]
         if path == "/health":
             self._send_json(200, {
                 "status": "ok" if (ENGINE and ENGINE.ready) else "loading",
                 "ready": bool(ENGINE and ENGINE.ready),
+                "engine": "q4_megakernel",
+                "quant": QUANT_MODE,
+                "nd": ND,
                 "model": MODEL_ID,
                 "cards": os.environ.get("TT_VISIBLE_DEVICES", "0,3"),
-                "max_ctx": MAX_CTX,
+                "max_ctx": ENGINE.max_ctx if ENGINE else 0,
                 "dram_gb_per_card": ENGINE.dram_gb if ENGINE else 0.0,
+                "dram_total_gb": ENGINE.dram_total_gb if ENGINE else 0.0,
+                "dram_headroom_gb": ENGINE.headroom_gb if ENGINE else DRAM_HEADROOM_GB,
                 "load_s": ENGINE.load_s if ENGINE else 0.0,
+                "prefix_cache": ENGINE.ptree.stats() if (ENGINE and ENGINE.ptree is not None) else None,
             })
             return
         if path in ("/v1/models", "/models"):
@@ -577,14 +1277,14 @@ class OpenAIHandler(BaseHTTPRequestHandler):
                     "id": MODEL_ID,
                     "object": "model",
                     "created": int(time.time()),
-                    "owned_by": "local-blackhole-tp2",
-                    "max_model_len": MAX_CTX,
+                    "owned_by": f"local-blackhole-tp{ND}",
+                    "max_model_len": ENGINE.max_ctx if ENGINE else 0,
                 }],
             })
             return
         self._send_json(404, {"error": {"message": f"Not found: {path}", "type": "invalid_request_error"}})
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         path = self.path.split("?")[0]
         if path not in ("/v1/chat/completions", "/v1/completions", "/chat/completions", "/completions"):
             self._send_json(404, {"error": {"message": f"Not found: {path}", "type": "invalid_request_error"}})
@@ -596,7 +1296,7 @@ class OpenAIHandler(BaseHTTPRequestHandler):
             clen = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(clen)
             req = json.loads(raw.decode("utf-8"))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self._send_json(400, {"error": {"message": f"Invalid JSON: {e}", "type": "invalid_request_error"}})
             return
 
@@ -611,22 +1311,32 @@ class OpenAIHandler(BaseHTTPRequestHandler):
         seed = req.get("seed")
         req_model = str(req.get("model") or MODEL_ID)
 
-        # Support enable_thinking via top-level, chat_template_kwargs, or extra_body
         ctk = req.get("chat_template_kwargs") or {}
         eb = req.get("extra_body") or {}
         if isinstance(eb, dict) and isinstance(eb.get("chat_template_kwargs"), dict):
             ctk = {**eb["chat_template_kwargs"], **ctk}
         enable_thinking = bool(req.get("enable_thinking", ctk.get("enable_thinking", False)))
+        reasoning_effort = req.get("reasoning_effort", ctk.get("reasoning_effort"))
+        preserve_thinking = bool(ctk.get("preserve_thinking", True))
+        tools = None if req.get("tool_choice") == "none" else req.get("tools")
 
         if is_chat:
             messages = req.get("messages")
             if not isinstance(messages, list) or len(messages) == 0:
                 self._send_json(400, {"error": {"message": "messages must be a non-empty list", "type": "invalid_request_error"}})
                 return
-            prompt_str = format_chat_prompt(messages, enable_thinking=enable_thinking)
+            prompt_str, sys_str = format_chat_prompt_with_sys(
+                messages,
+                enable_thinking=enable_thinking,
+                tools=tools,
+                reasoning_effort=reasoning_effort,
+                preserve_thinking=preserve_thinking,
+            )
+            sys_boundary_pages = len(ENGINE.tok.encode(sys_str).ids) // KV_PAGE_TOKENS
         else:
             prompt_val = req.get("prompt", "")
             prompt_str = prompt_val[0] if isinstance(prompt_val, list) else str(prompt_val)
+            sys_boundary_pages = 0
 
         prompt_ids = ENGINE.tok.encode(prompt_str).ids
         cid = ("chatcmpl-" if is_chat else "cmpl-") + uuid.uuid4().hex[:16]
@@ -640,6 +1350,7 @@ class OpenAIHandler(BaseHTTPRequestHandler):
                 for delta, fin_r, st in ENGINE.submit_generate(
                     prompt_ids=prompt_ids, max_tokens=max_tokens, temperature=temperature,
                     top_p=top_p, top_k=top_k, repetition_penalty=rep_pen, stop=stop, seed=seed,
+                    sys_boundary_pages=sys_boundary_pages,
                 ):
                     if delta:
                         chunks.append(delta)
@@ -682,12 +1393,11 @@ class OpenAIHandler(BaseHTTPRequestHandler):
                         "timings": stats,
                     }
                 self._send_json(200, resp)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
                 self._send_json(500, {"error": {"message": str(e), "type": "server_error"}})
             return
 
-        # ---- SSE Streaming Response ----
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -695,7 +1405,7 @@ class OpenAIHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
 
-        def sse_send(obj):
+        def sse_send(obj) -> None:
             line = f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8")
             self.wfile.write(line)
             self.wfile.flush()
@@ -714,6 +1424,7 @@ class OpenAIHandler(BaseHTTPRequestHandler):
             for delta, fin_r, st in ENGINE.submit_generate(
                 prompt_ids=prompt_ids, max_tokens=max_tokens, temperature=temperature,
                 top_p=top_p, top_k=top_k, repetition_penalty=rep_pen, stop=stop, seed=seed,
+                sys_boundary_pages=sys_boundary_pages,
             ):
                 if delta:
                     if is_chat:
@@ -759,11 +1470,11 @@ class OpenAIHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
         except BrokenPipeError:
             log("Client disconnected during SSE stream")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             try:
                 sse_send({"error": {"message": str(e), "type": "server_error"}})
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
 
 
@@ -772,7 +1483,7 @@ class ReusableHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def main():
+def main() -> None:
     global ENGINE
     ENGINE = Qwen4Engine()
     srv = ReusableHTTPServer((HOST, PORT), OpenAIHandler)

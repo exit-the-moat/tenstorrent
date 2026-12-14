@@ -46,6 +46,7 @@ DEV3_CHECK = os.environ.get("Q4_DEV3_CHECK", "0") == "1"      # pb35 standalone 
 PLE_OVL = os.environ.get("Q4_PLE_OVL", "0") == "1"
 QSA_FUSE = os.environ.get("Q4_QSA_FUSE", "0") == "1"
 LMH_AMAX = os.environ.get("Q4_LMH_AMAX", "0") == "1"
+LMH_TOPK = int(os.environ.get("Q4_LMH_TOPK", "0"))
 _RTDS_CFG = {}
 
 
@@ -192,7 +193,12 @@ class TPDecoder:
                                      mesh_mapper=ttnn.ShardTensorToMesh(mc.mesh, dim=0), memory_config=ttnn.DRAM_MEMORY_CONFIG)
                 del parts
                 self.lmh_ink = LMHead(mc.mesh, hn, H_, V_, bk=4)
-            if LMH_AMAX:
+            if LMH_TOPK > 0:
+                self.lmh_topk_buf = rep(torch.zeros(1, 1, 1, 2 * LMH_TOPK, dtype=torch.int32), ttnn.uint32, ttnn.ROW_MAJOR_LAYOUT)
+                self.lmh_dummy_out = rep(torch.zeros(1, 1, 1, 32, dtype=torch.float32), ttnn.float32, ttnn.TILE_LAYOUT)
+                self._last_topk = None
+                print(f"[LEVER LMH_TOPK active] fused LMHead top-{LMH_TOPK} logits+ids + LMH_NOOUT", flush=True)
+            elif LMH_AMAX:
                 self.lmh_amax_buf = rep(torch.zeros(1, 1, 1, 16, dtype=torch.int32), ttnn.uint32, ttnn.ROW_MAJOR_LAYOUT)
                 self.lmh_dummy_out = rep(torch.zeros(1, 1, 1, 32, dtype=torch.float32), ttnn.float32, ttnn.TILE_LAYOUT)
                 print("[LEVER LMH_AMAX active] fused LMHead argmax + LMH_NOOUT", flush=True)
@@ -220,7 +226,7 @@ class TPDecoder:
                 else:
                     self._ple_wkv = fl_plefuse.build_w_kv(mdl)
                     print("[LEVER PLE_FUSE active] fused [ple_kp|ple_vp] matmul + 68-core single-program DevPLEFinish (40 -> 2 ops)", flush=True)
-        if LMH_INK and LMH_AMAX and ND == 4 and TP4_SMALL_CCL and TP4_FAST_CCL and TP4_FAST_IO:
+        if LMH_INK and LMH_AMAX and LMH_TOPK <= 0 and ND == 4 and TP4_SMALL_CCL and TP4_FAST_CCL and TP4_FAST_IO:
             self._ag4 = mc._get_ring_ag4()
             self.lmh_amax_ag = self._ag4.alloc_small_out_l1(mc.mesh, 1, 16, ttnn.uint32)
             self._lmh_amax_ag_c0 = ttnn.get_device_tensors(self.lmh_amax_ag)[0]
@@ -386,7 +392,7 @@ class TPDecoder:
             if L + 1 < NL:
                 A(L + 1)
         cur.append(("OUT", None))
-        if DEMB and ND == 1:
+        if DEMB and ND == 1 and LMH_TOPK <= 0:
             cur.append(("DEMB_OUT", None))
         end("out")
         return segs
@@ -760,7 +766,12 @@ class TPDecoder:
                     else:
                         o["out"] = ttnn.argmax(lgt, dim=-1, keepdim=True)
                 elif ARGMAX_ON:
-                    if LMH_INK and LMH_AMAX:
+                    if LMH_INK and LMH_TOPK > 0:
+                        fxb = fx if fx.dtype == ttnn.bfloat16 else ttnn.typecast(fx, ttnn.bfloat16)
+                        v_loc = self.lmh_ink.V if ND > 1 else VOCAB_REAL
+                        self.lmh_ink(fxb, out=self.lmh_dummy_out, amax=self.lmh_topk_buf, valid=v_loc, rows=1, topk=LMH_TOPK, noout=True)
+                        o["out"] = self.lmh_topk_buf
+                    elif LMH_INK and LMH_AMAX:
                         fxb = fx if fx.dtype == ttnn.bfloat16 else ttnn.typecast(fx, ttnn.bfloat16)
                         v_loc = self.lmh_ink.V if ND > 1 else VOCAB_REAL
                         self.lmh_ink(fxb, out=self.lmh_dummy_out, amax=self.lmh_amax_buf, valid=v_loc, noout=True)
@@ -800,10 +811,12 @@ class TPDecoder:
             self._dev3_sync(s)
         t0 = time.time()
         tp0 = time.perf_counter()
-        long_ctx = self.st.prepare_dpos(p) if DPOS else self.st.prepare(p)
-        if long_ctx and os.environ.get("Q4_LONG_BF8", "0") == "1":
+        if os.environ.get("Q4_LONG_BF8", "0") == "1":
+            long_ctx = True
             import fl_long_bf8_hooks
             fl_long_bf8_hooks.prepare_model_step(mdl, p, R=1)
+        else:
+            long_ctx = self.st.prepare_dpos(p) if DPOS else self.st.prepare(p)
         self._long_ctx = long_ctx          # D4 SHMERGE: _sm_for reads this (long-ctx plans keep the serial chain)
         self._hp("h_prepare_pos", tp0); tp0 = time.perf_counter()
         if DEMB:
@@ -870,7 +883,21 @@ class TPDecoder:
                         result = arr
                 else:
                     if ARGMAX_ON:
-                        if LMH_INK and LMH_AMAX and ND > 1 and getattr(self, "_lmh_amax_ag_c0", None) is not None:
+                        if LMH_INK and LMH_TOPK > 0:
+                            hs = mc.hosts(so["out"])
+                            vs_all, is_all = [], []
+                            for di, h_t in enumerate(hs):
+                                u = h_t.view(torch.int32).numpy().view(np.uint32).reshape(-1)
+                                vals = torch.from_numpy(u[:LMH_TOPK].view(np.float32).copy())
+                                ids = torch.from_numpy(u[LMH_TOPK:2 * LMH_TOPK].astype(np.int64)) + di * self.lmh_ink.V
+                                ok = ids < VOCAB_REAL
+                                vs_all.append(vals[ok])
+                                is_all.append(ids[ok])
+                            v_cat = torch.cat(vs_all, dim=0)
+                            i_cat = torch.cat(is_all, dim=0)
+                            self._last_topk = (v_cat, i_cat)
+                            result = torch.tensor([int(i_cat[int(v_cat.argmax())])])
+                        elif LMH_INK and LMH_AMAX and ND > 1 and getattr(self, "_lmh_amax_ag_c0", None) is not None:
                             rc = ttnn.to_torch(self._lmh_amax_ag_c0).view(torch.int32).numpy().view(np.uint32).reshape(ND, 16)
                             c_best = int(np.argmax(rc[:, 0]))
                             result = torch.tensor([int(rc[c_best, 1]) + c_best * self.lmh_ink.V])
@@ -889,7 +916,7 @@ class TPDecoder:
                     else:
                         result = torch.cat([x.float().reshape(-1) for x in mc.hosts(so["out"])])
                 self._hp("h_out_read_wait", tq)
-                if DEMB and result is not None:
+                if DEMB and LMH_TOPK <= 0 and result is not None:
                     self._tok_dev_val = int(result.reshape(-1)[0])
                 self._add("out", t0)
             elif end[0] == "b1":

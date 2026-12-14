@@ -1119,7 +1119,10 @@ class PfgMoE:
         return w
 
     def _run_rf_mm(self, xm, w_rf, C):
-        from fl_qsa_turbo import cfg2d_turbo
+        try:
+            from fl_gdn_turbo import cfg2d_turbo
+        except ImportError:
+            from fl_qsa_turbo import cfg2d_turbo
         fid_n = os.environ.get("PFL_RF_FID", "HiFi2")
         fp32 = os.environ.get("PFL_RF_FP32", "1") == "1"
         ck_k = (fid_n, fp32)

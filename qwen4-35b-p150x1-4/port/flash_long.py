@@ -53,6 +53,17 @@ def _hck_cmp(kk, mixed, injb):
     print("[hck]", {k: round(v, 6) for k, v in rec.items()}, flush=True)
 
 
+def _hcp_cmp(hp, hcat):
+    """PFL_HC_PRE=check: per-row PCC of the device pre against the chain's hcat (the chain's result is what goes on)."""
+    import ttnn as _t
+    a = _t.to_torch(hp).float()[0, 0]
+    b = _t.to_torch(hcat).float()[0, 0]
+    p = _rowpcc(a, b)
+    rec = dict(hcat_min=float(p.min()), hcat_mean=float(p.mean()), hcat_maxabs=float((a - b).abs().max()))
+    _HCK_LOG.append(rec)
+    print("[hcp]", {k: round(v, 6) for k, v in rec.items()}, flush=True)
+
+
 def gr_rows(gr, h):
     """Gated Residual for M rows: h [1,4,M,2560] -> mixed [1,1,M,2560], injb [1,4,M,2560] (or None)."""
     c = ckc()
@@ -62,16 +73,33 @@ def gr_rows(gr, h):
         import fl_hc
         return fl_hc.get(gr, h.device())(h)
     if M >= 2048:
+        if ((os.environ.get("PFL_HC_FAST", "0") == "1" or os.environ.get("PFL_HC_1PASS", "0") == "1")
+                and H == 2048 and HC == 4 and HC_LOWRANK == 256 and M % 32 == 0):
+            import hc_prefill_fast
+            return hc_prefill_fast.gr_rows_fast(gr, h)
         # big chunks: no 4-D permutes / reductions over the 4-wide hyper dim (they pad it to a tile: 8x scratch)
         # worker pfl: one rms_norm + one multiply over the whole hyper tensor (rms_norm is per row over H, so the
         # rows are the same as the per-stream form); PFL_HC_FULL=0 restores the per-stream ops
-        if os.environ.get("PFL_HC_FULL", "1") == "1":
+        _hp = os.environ.get("PFL_HC_PRE", "0")                # 1: device pre (hcpre_rows); check: both, PCC
+        _HP = None
+        if _hp == "1":
+            import hcpre_rows
+            hcat = hcpre_rows.pre(h, gr)
+        elif _hp == "check":
+            import hcpre_rows
+            _HP = hcpre_rows.pre(h, gr)
+        if _hp == "1":
+            pass
+        elif os.environ.get("PFL_HC_FULL", "1") == "1":
             hfull = ttnn.multiply(ttnn.rms_norm(h, epsilon=EPS), gr.nw)
             hs = [ttnn.slice(hfull, [0, j, 0, 0], [1, j + 1, M, H]) for j in range(HC)]
         else:
             hs = [ttnn.multiply(ttnn.rms_norm(ttnn.slice(h, [0, j, 0, 0], [1, j + 1, M, H]), epsilon=EPS),
                                 ttnn.slice(gr.nw, [0, j, 0, 0], [1, j + 1, 1, H])) for j in range(HC)]
-        hcat = ttnn.concat(hs, dim=3)
+        if _hp != "1":
+            hcat = ttnn.concat(hs, dim=3)
+        if _HP is not None:
+            _hcp_cmp(_HP, hcat)
         z, l = _zl(gr, hcat, ttnn.matmul, M, c)
         g = ttnn.sigmoid(ttnn.matmul(z, gr.wu, compute_kernel_config=c))
         _hck = os.environ.get("PFL_HC_KERNEL", "0")         # 1: row-parallel device post (hcpost_rows); check: both, PCC
@@ -114,6 +142,9 @@ def gr_rows(gr, h):
 
 
 def inject_rows(h, injb, out):
+    if injb.shape[1] == 1 and injb.shape[-1] == 32:
+        import hc_prefill_fast
+        return hc_prefill_fast.inj_fast(h, injb, out)
     return ttnn.add(h, ttnn.multiply(injb, ttnn.repeat(out, ttnn.Shape([1, HC, 1, 1]))))
 
 

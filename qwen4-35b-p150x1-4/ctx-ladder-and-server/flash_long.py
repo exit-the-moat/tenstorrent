@@ -102,7 +102,7 @@ def gr_rows(gr, h):
             _hcp_cmp(_HP, hcat)
         z, l = _zl(gr, hcat, ttnn.matmul, M, c)
         g = ttnn.sigmoid(ttnn.matmul(z, gr.wu, compute_kernel_config=c))
-        _hck = os.environ.get("PFL_HC_KERNEL", "1")         # 1: row-parallel device post (hcpost_rows); check: both, PCC
+        _hck = os.environ.get("PFL_HC_KERNEL", "0")         # 1: row-parallel device post (hcpost_rows); check: both, PCC
         if _hck == "1":
             import hcpost_rows
             return hcpost_rows.post(g, hcat, l, gr.combine)

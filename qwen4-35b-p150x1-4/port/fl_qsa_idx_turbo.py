@@ -133,24 +133,40 @@ def _get_geom(dev):
     return ginfo
 
 
-def _pack_bf8_tiles_to_pages(dev, src_bf8_tile, dst_pages, n_pages: int, page_off: int):
+def _pack_bf8_tiles_to_pages(dev, src_bf8_tile, dst_pages, n_pages: int, page_off: int, page_table=None):
     """Pack n_pages key-tiles from bfloat8_b TILE [1, 1, n_pages*32, 128] -> dst_pages[page_off..]."""
     gi = _get_geom(dev)
-    cb0 = ttnn.CBDescriptor(
-        total_size=PB_K,
-        core_ranges=gi["crs110"],
-        format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=0, data_format=ttnn.uint8, page_size=PB_K)],
+    use_pt = 1 if page_table is not None else 0
+    pt_bytes = int(page_table.shape[-1]) * 4 if page_table is not None else 0
+    cbs = [
+        ttnn.CBDescriptor(
+            total_size=PB_K,
+            core_ranges=gi["crs110"],
+            format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=0, data_format=ttnn.uint8, page_size=PB_K)],
+        )
+    ]
+    if page_table is not None:
+        cbs.append(
+            ttnn.CBDescriptor(
+                total_size=pt_bytes,
+                core_ranges=gi["crs110"],
+                format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=1, data_format=ttnn.uint32, page_size=pt_bytes)],
+            )
+        )
+    io = [src_bf8_tile, dst_pages] + ([page_table] if page_table is not None else [])
+    crta = [src_bf8_tile.buffer_address(), dst_pages.buffer_address(), int(n_pages), int(page_off)] + (
+        [page_table.buffer_address()] if page_table is not None else []
     )
     kd = ttnn.KernelDescriptor(
         kernel_source=os.path.join(_KDIR, "idx_pack_bf8_dm.cpp"),
         source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
         core_ranges=gi["crs110"],
-        compile_time_args=[gi["nc"]] + _acc(src_bf8_tile, dst_pages),
+        compile_time_args=[gi["nc"], use_pt, pt_bytes] + _acc(*io),
         runtime_args=gi["rta_cid"],
-        common_runtime_args=[src_bf8_tile.buffer_address(), dst_pages.buffer_address(), int(n_pages), int(page_off)],
+        common_runtime_args=crta,
         config=ttnn.ReaderConfigDescriptor(),
     )
-    ttnn.generic_op([src_bf8_tile, dst_pages], ttnn.ProgramDescriptor(kernels=[kd], semaphores=[], cbs=[cb0]))
+    ttnn.generic_op(io, ttnn.ProgramDescriptor(kernels=[kd], semaphores=[], cbs=cbs))
 
 
 class IdxStoreBF8:
@@ -160,7 +176,7 @@ class IdxStoreBF8:
       Page bt (0 .. max_pages-1) holds 4 contiguous bfloat8_b tiles [32, 32] = 32 blocks x 128 dims.
     """
 
-    def __init__(self, dev, max_tokens: int = 1_048_576, alloc_tail: bool = True):
+    def __init__(self, dev, max_tokens: int = 1_048_576, alloc_tail: bool = True, page_table_dev=None):
         self.dev = dev
         self.max_tokens = int(max_tokens)
         self.max_blocks = ((self.max_tokens // CR) + 31) // 32 * 32
@@ -175,6 +191,13 @@ class IdxStoreBF8:
         # Persistent ROW_MAJOR decode ring (4x128 = 1 KB) & kcw (32x128 = 8 KB) for 1-op qsa_idx_ring_pack_dm!
         self.ring_rm = ttnn.zeros((1, 1, CR, IDXD), dtype=ttnn.bfloat16, layout=RM, device=dev, memory_config=DRAM)
         self.kcw_rm = ttnn.zeros((1, 1, 32, IDXD), dtype=ttnn.bfloat16, layout=RM, device=dev, memory_config=DRAM)
+        self.page_table_dev = page_table_dev
+
+    def zero_ring(self):
+        ttnn.copy_host_to_device_tensor(
+            _hmk(self.dev, torch.zeros((1, 1, CR, IDXD), dtype=torch.bfloat16), ttnn.bfloat16, RM),
+            self.ring_rm,
+        )
 
     @property
     def dram_mb(self) -> float:
@@ -201,7 +224,7 @@ class IdxStoreBF8:
         else:
             src_bf8 = ttnn.typecast(k_idx_tile, ttnn.bfloat8_b, memory_config=DRAM)
             own = True
-        _pack_bf8_tiles_to_pages(self.dev, src_bf8, self.k_pages, n_pages=n_pages, page_off=page_off)
+        _pack_bf8_tiles_to_pages(self.dev, src_bf8, self.k_pages, n_pages=n_pages, page_off=page_off, page_table=getattr(self, "page_table_dev", None))
         if own:
             ttnn.deallocate(src_bf8)
         self.nb_valid = max(self.nb_valid, nb_start + nb)
@@ -348,21 +371,34 @@ def get_step_views(dev, R=8):
 def idx_ring_pack_decode(dev, ki_tile, store: IdxStoreBF8, ikn_rm, bcs_rm, pos_dev, r_rows: int = 8):
     """1-core trace-safe fused ring + mean4 + RMSNorm + 64-dim partial RoPE + kcw + bf8 pack -> k_pages!"""
     gi = _get_geom(dev)
-    cb0 = ttnn.CBDescriptor(
-        total_size=24576,
-        core_ranges=gi["crs1"],
-        format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=0, data_format=ttnn.uint8, page_size=24576)],
-    )
-    io = [ki_tile, store.ring_rm, store.kcw_rm, ikn_rm, bcs_rm, pos_dev, store.k_pages]
+    pt = getattr(store, "page_table_dev", None)
+    use_pt = 1 if pt is not None else 0
+    pt_bytes = int(pt.shape[-1]) * 4 if pt is not None else 0
+    cbs = [
+        ttnn.CBDescriptor(
+            total_size=24576,
+            core_ranges=gi["crs1"],
+            format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=0, data_format=ttnn.uint8, page_size=24576)],
+        )
+    ]
+    if pt is not None:
+        cbs.append(
+            ttnn.CBDescriptor(
+                total_size=pt_bytes,
+                core_ranges=gi["crs1"],
+                format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=1, data_format=ttnn.uint32, page_size=pt_bytes)],
+            )
+        )
+    io = [ki_tile, store.ring_rm, store.kcw_rm, ikn_rm, bcs_rm, pos_dev, store.k_pages] + ([pt] if pt is not None else [])
     kd = ttnn.KernelDescriptor(
         kernel_source=os.path.join(_KDIR, "qsa_idx_ring_pack_dm.cpp"),
         source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
         core_ranges=gi["crs1"],
-        compile_time_args=[int(r_rows)] + _acc(*io),
+        compile_time_args=[int(r_rows), use_pt, pt_bytes] + _acc(*io),
         common_runtime_args=[t.buffer_address() for t in io],
         config=ttnn.ReaderConfigDescriptor(),
     )
-    ttnn.generic_op(io, ttnn.ProgramDescriptor(kernels=[kd], semaphores=[], cbs=[cb0]))
+    ttnn.generic_op(io, ttnn.ProgramDescriptor(kernels=[kd], semaphores=[], cbs=cbs))
 
 
 def pack_bf8_page_dev(dev, kw_tile, pos_dev, store: IdxStoreBF8, r_idx: int = 0):
@@ -438,15 +474,18 @@ def idx_topk_decode(
     if out is None:
         out = ttnn.allocate_tensor_on_device(ttnn.Shape([1, 1, r_rows, topk]), ttnn.uint32, RM, dev, L1)
 
-    io = [q_pack, store.k_pages, vlen_dev, out]
+    pt = getattr(store, "page_table_dev", None)
+    use_pt = 1 if pt is not None else 0
+    pt_bytes = int(pt.shape[-1]) * 4 if pt is not None else 0
+    io = [q_pack, store.k_pages, vlen_dev, out] + ([pt] if pt is not None else [])
     acc_ctas = _acc(*io)
-    base_cta = [int(r_rows), gi["nc"], int(topk)]
+    base_cta = [int(r_rows), gi["nc"], int(topk), use_pt, pt_bytes]
     crta = [
         q_pack.buffer_address(),
         store.k_pages.buffer_address(),
         vlen_dev.buffer_address(),
         out.buffer_address(),
-    ] + gi["merge_xy"]
+    ] + gi["merge_xy"] + ([pt.buffer_address()] if pt is not None else [])
 
     dm_src = os.path.join(_KDIR, "qsa_idx_topk_r8_dm.cpp")
     cp_src = os.path.join(_KDIR, "qsa_idx_topk_r8_compute.cpp")
@@ -499,7 +538,7 @@ def idx_topk_decode(
         cb(6,  1,  ttnn.uint8,    gi["nc"] * 256),    # cb_merge (28160 B)
         cb(7,  1,  ttnn.uint32,   topk * 8),          # cb_outl1 (out + ties)
         cb(16, 8,  ttnn.bfloat16, 2048),              # cb_sc (2x 4-tile double buffer)
-    ]
+    ] + ([cb(8, 1, ttnn.uint32, pt_bytes)] if pt is not None else [])
     sems = [ttnn.SemaphoreDescriptor(id=0, core_ranges=gi["crs110"], initial_value=0)]
     ttnn.generic_op(io, ttnn.ProgramDescriptor(kernels=[k0, k1, kc], semaphores=sems, cbs=cbs))
 
@@ -543,9 +582,12 @@ def idx_topk_prefill(
     if out is None:
         out = ttnn.allocate_tensor_on_device(ttnn.Shape([1, 1, S_loc, topk]), ttnn.uint32, RM, dev, DRAM)
 
+    pt = getattr(store, "page_table_dev", None)
+    use_pt = 1 if pt is not None else 0
+    pt_bytes = int(pt.shape[-1]) * 4 if pt is not None else 0
     eye_bf8 = gi["eye_bf8"]
     card_id_dev = gi["card_id_dev"]
-    io = [q_idx, store.k_pages, eye_bf8, out, card_id_dev]
+    io = [q_idx, store.k_pages, eye_bf8, out, card_id_dev] + ([pt] if pt is not None else [])
     acc_ctas = _acc(*io)
     crta = [
         q_idx.buffer_address(),
@@ -556,7 +598,7 @@ def idx_topk_prefill(
         int(s_t),
         int(nb_end),
         card_id_dev.buffer_address(),
-    ]
+    ] + ([pt.buffer_address()] if pt is not None else [])
 
     dm_src = os.path.join(_KDIR, "qsa_idx_prefill_bf8_dm.cpp")
     cp_src = os.path.join(_KDIR, "qsa_idx_prefill_bf8_compute.cpp")
@@ -565,7 +607,7 @@ def idx_topk_prefill(
         kernel_source=dm_src,
         source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
         core_ranges=gi["crs110"],
-        compile_time_args=[0, n_waves, int(topk), sp_n] + acc_ctas,
+        compile_time_args=[0, n_waves, int(topk), sp_n, use_pt, pt_bytes] + acc_ctas,
         runtime_args=gi["rta_pf"],
         common_runtime_args=crta,
         config=ttnn.ReaderConfigDescriptor(),
@@ -574,7 +616,7 @@ def idx_topk_prefill(
         kernel_source=dm_src,
         source_type=ttnn.KernelDescriptor.SourceType.FILE_PATH,
         core_ranges=gi["crs110"],
-        compile_time_args=[1, n_waves, int(topk), sp_n] + acc_ctas,
+        compile_time_args=[1, n_waves, int(topk), sp_n, use_pt, pt_bytes] + acc_ctas,
         runtime_args=gi["rta_pf"],
         common_runtime_args=crta,
         config=ttnn.WriterConfigDescriptor(),
@@ -609,7 +651,7 @@ def idx_topk_prefill(
         cb(6,  1,  ttnn.bfloat16, 2048),    # cb_th (1-tile live per-row thresh_bf16[r])
         cb(16, 32, ttnn.bfloat16, 2048),    # cb_sc (2x 16-tile double buffer)
         cb(17, 32, ttnn.bfloat16, 2048),    # cb_mask (2x 16-tile double buffer)
-    ]
+    ] + ([cb(7, 1, ttnn.uint32, pt_bytes)] if pt is not None else [])
     sems = [ttnn.SemaphoreDescriptor(id=sid, core_ranges=gi["crs110"], initial_value=0) for sid in range(4)]
     ttnn.generic_op(io, ttnn.ProgramDescriptor(kernels=[k0, k1, kc], semaphores=sems, cbs=cbs))
     return out

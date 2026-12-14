@@ -22,9 +22,9 @@ This folder holds the source code, benchmark reports, and payback simulation. Th
 
 - **Blackhole rig (all TT rows):** 4 × Tenstorrent Blackhole p150a (110 compute cores/card @ 1.35 GHz, 496 GB/s usable DRAM/card), firmware `19.15.0`, `tt-kmd 2.11.0`, consumer host PC (PCIe Gen3: Card 0 x16, Card 1 x2, Cards 2 & 3 x1 at `0.83 GB/s`), cabled as a `1×4` 400G Ethernet ring with 2 QSFP-DD cables (4 links) between Cards `0 + 3`.
 - **TT software:** `tt-metal` commit `3c0de7d6d` inside container `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.20.0-de59f8a-03fa3af`.
-- **Port commits (run dates 8–13 Dec 2026):**
-  - `port/` — branch `q4/megakernel @ 99e9730` (1c & 4c Plain/DFlash2, `Direct16c` megakernel, `FastRMSNorm32`, `HC2 + RingAG4 EDM_ISO=3`, `8k`/`16k` prefill, live 4-card batched `B=4/8/16/32`).
-  - `ctx-ladder-and-server/` — overlay from branch `q4/ctx-ladder-fast @ cdc4585` (2-card `8k → 1M` `blk4_bf8` Turbo Ladder + live OpenAI HTTP/SSE server `serve_openai_tp2.py`).
+- **Port commits (run dates 8–14 Dec 2026):**
+  - `port/` — branch `q4/megakernel @ 99e9730` + unified serving fixes (`fc988f8`): `Direct16c` megakernel, `FastRMSNorm32`, `HC2 + RingAG4 EDM_ISO=3`, `8k`/`16k` prefill, live 4-card batched `B=4/8/16/32`, `1024`-token paged KV (`Q4_PAGED_LONG=1`, `PagedPrefixTree`), deferred auto-DRAM KV (`alloc_long_kv`), and `Q4_DF2_VER_TOPK` speculative sampling.
+  - `ctx-ladder-and-server/` — Phase-4 Turbo Prefill + 2-card `8k → 1M` `blk4_bf8` Turbo Ladder + unified OpenAI HTTP/SSE server `serve_openai_tp2.py` (`FLASH_ND=1|2|4`, `bf4`/`bf4_bf8`, `0..MAX_CTX` auto-sized DRAM KV, `tools` & `thinking`).
 - **RTX PRO 6000 Blackwell reference (10 Dec 2026):** 1 × NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB GDDR7, 600 W TDP, Driver `580.82.07`, CUDA `13.0`), SGLang Qwen4 PR #55182 (`a790f5cd`), `RadixArk/Qwen4-35B-A3B-NVFP4` + `RadixArk/Qwen4-35B-A3B-Dflash2`. Full raw JSONs in `results/`.
 
 ---
@@ -122,15 +122,16 @@ Simulates 24/7 multi-hour, multi-compaction agentic coding sessions on a 256k co
 ```text
 qwen4-35b-p150x1-4/
 ├── README.md
-├── port/                    # Full tracked source tree from q4/megakernel @ 99e9730
+├── port/                    # Full tracked source tree (99e9730 + paged KV & serving fixes)
 │   ├── bsfp4/               # Block-scale FP4 & native bf4_bf8 / bf4_bf4 MoE kernels & prefill kernels
-│   ├── kernels*/            # Custom Tensix C++ kernels (megakernel, GDN, QSA, HC2, PLE, Router9, DFlash2)
+│   ├── kernels*/            # Custom Tensix C++ kernels (megakernel, GDN, QSA, HC2, PLE, Router9, DFlash2, paged KV)
 │   ├── bench/               # Counted benchmark & accuracy gate scripts
 │   ├── fl_*.py, flash_*.py  # 1c / 2c / 4c model runtime, opt-in fl_tp4_fast.py & fl_bf4_mega.py
-│   ├── df2_*.py             # DFlash2 M=8 speculative drafter & batched verify engines
+│   ├── prefix_tree_kv.py    # 1024-token shared paged KV + GDN/PLE prefix tree & CPU unit tests
+│   ├── df2_*.py             # DFlash2 M=8 speculative drafter & batched verify engines (incl. Q4_DF2_VER_TOPK)
 │   └── mega_*.py            # Persistent megakernel, Direct16c DRAM-MM, FastRMSNorm32, MegaRt9EmmvM8
-├── ctx-ladder-and-server/   # Overlay from q4/ctx-ladder-fast @ cdc4585 (copy over port/ to run)
-│   ├── serve_openai_tp2.py  # Live 2-card OpenAI-compatible HTTP/SSE server (0.0.0.0:8089, 0..256k ctx)
+├── ctx-ladder-and-server/   # Overlay: Phase-4 Turbo Prefill + 1M ladder + OpenAI server (copy over port/ to run)
+│   ├── serve_openai_tp2.py  # Unified OpenAI HTTP/SSE server (0.0.0.0:8089, ND=1/2/4, tools/thinking, prefix cache)
 │   ├── bench_qsa_sparse_1m.py
 │   ├── verify_1m_edge_and_peaked.py
 │   ├── fl_gdn_turbo.py, kernels_gdn_pf/, kernels_hc1p/, kernels_hcp/, kernels_ple_pf/, kernels_sh_pf/
@@ -208,20 +209,32 @@ export OMP_NUM_THREADS=2            # 2 for DFlash2; 8 for Plain decode / Prefil
   TT_VISIBLE_DEVICES=0 python /w/test_mega_persistent_40l.py
   ```
 
-### 4. 2-Card 1M Context Ladder & Live OpenAI HTTP/SSE Server (`ctx-ladder-and-server/`)
+### 4. 2-Card 1M Context Ladder & Unified OpenAI HTTP/SSE Server (`ctx-ladder-and-server/`)
 
-Overlay `ctx-ladder-and-server/` on top of `port/` (in a separate working directory so `port/` stays on `99e9730`), then run on the 2-cable pair (`TT_VISIBLE_DEVICES=0,3`):
+Overlay `ctx-ladder-and-server/` on top of `port/` (in a separate working directory or directly over a copy of `port/`), then run on 1, 2 (`TT_VISIBLE_DEVICES=0,3`), or 4 cards:
 
 - **1M-Token `blk4_bf8` Sparse Attention Benchmark & Edge Verification:**
   ```bash
   TT_VISIBLE_DEVICES=0,3 python /w/bench_qsa_sparse_1m.py
   TT_VISIBLE_DEVICES=0,3 python /w/verify_1m_edge_and_peaked.py
   ```
-- **Live 2-Card OpenAI-Compatible HTTP/SSE Server (`0.0.0.0:8089`, 0..256k context, dual DFlash2 greedy + Plain Top-128 sampling):**
+- **Unified OpenAI-Compatible HTTP/SSE Server (`0.0.0.0:8089`, `FLASH_ND=1|2|4`, `bf4`/`bf4_bf8`, auto-sized DRAM KV):**
   ```bash
   TT_VISIBLE_DEVICES=0,3 OMP_NUM_THREADS=2 python /w/serve_openai_tp2.py
   # Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions, POST /v1/completions
   ```
+- **CPU Prefix-Tree Unit Tests (no Blackhole hardware required):**
+  ```bash
+  python port/test_prefix_tree_kv.py
+  ```
+
+### 5. Recent Serving, Paged KV & Prefill Updates
+
+- **1024-token Shared Paged KV & Prefix Cache (`Q4_PAGED_LONG=1`, `prefix_tree_kv.py`):** `USE_PT` page-table indirection across all 8 `blk4`/indexer C++ kernels (`kernels/longkv/`, `kernels_idx/`, `kernels_qsa_pf/`) with C++17 `_pt_load` guards when `USE_PT=0`, paired with `PagedPrefixTree` host GDN/PLE checkpoints and shared-safe LRU eviction (`GET /health` exposes `prefix_cache` stats).
+- **Deferred Auto-DRAM KV Sizing (`alloc_long_kv`, `compute_auto_max_ctx`):** Allocates KV + indexer stores after weights and traces are sized (`SERVE_MAX_CTX=auto`), filling available DRAM up to `SERVE_DRAM_HEADROOM_GB`.
+- **DFlash2 Speculative Creative Sampling (`Q4_DF2_VER_TOPK=32`):** Opt-in on-card multi-row top-K in `DF2Verify` enables speculative rejection sampling (`temperature > 0.05` / `repetition_penalty != 1.0`) without dropping back to `M=1` decode, while `Q4_LMH_TOPK > 0` skips the `ND=1` `DEMB_OUT` scalar copy.
+- **OpenAI Server Upgrades (`serve_openai_tp2.py`):** OpenAI `tools` / `tool_calls` / `role: "tool"` / `tool_choice` formatting, `reasoning_effort` & `preserve_thinking` / `enable_thinking`, turn-boundary stripping (`<|im_end|>`, `<|endoftext|>`, `<|im_start|>`) while preserving `<think>` and `<tool_call>` tags, `PREFILL_BUCKETS` pre-trace warmup, and `cancel_ev` prefill cancellation.
+- **Prefill & Long-Context Stability Fixes:** Clamped GDN prefill sub-chunk slices to `min(gmax, C - st)` when `C` is not a multiple of 2048; `start == 0` cache guard + `start > 0` deallocation in `_rope_bufs` and `brope`; `Q4_LONG_IDX_SP2=0` default to prevent `>16k` multi-request `all_gather_async` deadlocks; unconditional `pos_all` read before `p_loc < 64` in `qsa_sparse_gather_blk4_dm.cpp`; and full Phase-4 Turbo Prefill wiring in `ctx-ladder-and-server/`.
 
 ---
 

@@ -3,7 +3,6 @@ import sys
 # set per (session, short/long context). Host steps: expert routing + CPU lane after every layer, PLE at layer 1,
 # block-to-token index expansion after the indexer of each QSA layer (long contexts only).
 import os, time
-import q4_presets as _q4p; _q4p.apply_defaults()
 import numpy as np
 import torch
 import ttnn
@@ -47,7 +46,7 @@ DEV3_CHECK = os.environ.get("Q4_DEV3_CHECK", "0") == "1"      # pb35 standalone 
 PLE_OVL = os.environ.get("Q4_PLE_OVL", "0") == "1"
 QSA_FUSE = os.environ.get("Q4_QSA_FUSE", "0") == "1"
 LMH_AMAX = os.environ.get("Q4_LMH_AMAX", "0") == "1"
-LMH_TOPK = int(os.environ.get("Q4_LMH_TOPK", "0"))    # opt-in: on-card top-K logits+ids per card for fast sampling
+LMH_TOPK = int(os.environ.get("Q4_LMH_TOPK", "0"))
 _RTDS_CFG = {}
 
 
@@ -84,9 +83,14 @@ OVERLAP = os.environ.get("FLASH_OVERLAP", "0") == "1"   # option B: CPU-lane mis
 SHMERGE = os.environ.get("Q4_SHMERGE", "0") == "1"
 RT8SM = os.environ.get("Q4_RT8SM", "0") == "1"       # s2_sh9 (default off): fused router top-8 + softmax in 1 program
 SH9 = os.environ.get("Q4_SH9", "0") == "1"           # s2_sh9 (default off): shared expert as 9th bsfp4 slot + folded router gate
-RT9_FUSE = os.environ.get("Q4_RT9_FUSE", "0") == "1"
-HC2_SHARD_MO = os.environ.get("Q4_HC2_SHARD_MO", "0") == "1"
-PLE_FUSE = os.environ.get("Q4_PLE_FUSE", "0") == "1" 
+RT9_FUSE = os.environ.get("Q4_RT9_FUSE", "0") == "1" # dec_merge (default off): 1-prog fused Router9 matmul + top-8 + softmax + sigmoid
+HC2_SHARD_MO = os.environ.get("Q4_HC2_SHARD_MO", "0") == "1"  # dec_merge (default off): hc2 reads WIDTH_SHARDED L1 mo directly (-40 copies)
+HC2_SHARD_HANDOFF = os.environ.get("Q4_HC2_SHARD_HANDOFF", "0") == "1"  # opt-in: hc2 writes WIDTH_SHARDED L1 directly into ipds.amc / qkv_dl.amc
+PLE_FUSE = os.environ.get("Q4_PLE_FUSE", "0") == "1" # dec_merge (default off): 1-matmul [kp|vp] + 1-prog 68-core DevPLEFinish (40 -> 2 ops)
+DEMB_TP4 = os.environ.get("Q4_DEMB_TP4", "0") == "1" # tp4_fast (default off): on-card embedding on ND=4 from 4B tok_dev
+TP4_FAST_CCL = os.environ.get("Q4_TP4_FAST_CCL", "0") == "1"
+TP4_SMALL_CCL = os.environ.get("Q4_TP4_SMALL_CCL", "0") == "1"
+TP4_FAST_IO = os.environ.get("Q4_TP4_FAST_IO", "0") == "1"
 SKIP_ZERO_RY = os.environ.get("Q4_SKIP_ZERO_RY", "0") == "1"
 MOETAIL = os.environ.get("Q4_MOETAIL", "0") == "1"
 if RT8SM:
@@ -98,7 +102,7 @@ if RT9_FUSE:
 if HC2_SHARD_MO:
     print("[LEVER HC2_SHARD_MO active] direct WIDTH_SHARDED L1 mo -> hc2 Phase 0 (skip 40 to_L1 copies)", flush=True)
 if SKIP_ZERO_RY:
-    print("[LEVER SKIP_ZERO_RY active] skip ttnn.add(part, ry[L]) when ry is permanently zero on ND=1", flush=True)
+    print("[LEVER SKIP_ZERO_RY active] skip ttnn.add(part, ry[L]) when ry is permanently zero", flush=True)
 
 
 try:
@@ -106,7 +110,7 @@ try:
 except Exception:
     SETR_RM_ON = False
     ND = 1
-if ND > 1:
+if ND > 1 and not DEMB_TP4:
     DEMB = False
 
 
@@ -154,6 +158,9 @@ class TPDecoder:
         if QSA_FUSE:                                          # s3: fused dense QSA (before trace capture)
             import fl_qsafuse
             fl_qsafuse.build_all(model)
+        if os.environ.get("Q4_LONG_QKV_FUSE", "0") == "1" and os.environ.get("Q4_LONG_BF8", "0") == "1":
+            import fl_long_bf8_hooks
+            fl_long_bf8_hooks.build_qkv_fuse(model)
         mc = mdl.mc
         self.mc = mc
         rep = lambda t, dt, lay: ttnn.from_torch(t, dtype=dt, layout=lay, device=mc.mesh, mesh_mapper=ttnn.ReplicateTensorToMesh(mc.mesh))
@@ -163,9 +170,9 @@ class TPDecoder:
         self.h_in = rep(z4, ttnn.bfloat16, ttnn.TILE_LAYOUT)
         if LMH_INK:
             from ink_lmh import LMHead
-            assert ND in (1, 2), f"mk6 Inkling head: ND={ND} unsupported"
+            assert ND in (1, 2, 4), f"mk6 Inkling head: ND={ND} unsupported"
             if ND == 1:
-                hw = ttnn.to_torch(mdl.head)
+                hw = ttnn.to_torch(mdl.head)        # bf4 values: re-tiling to N-major and re-quantising is exact
                 H_, V_ = int(hw.shape[0]), int(hw.shape[-1])
                 hn = ttnn.from_torch(LMHead.nmajor(hw), dtype=ttnn.bfloat4_b, layout=ttnn.TILE_LAYOUT, device=mc.mesh,
                                      mesh_mapper=ttnn.ReplicateTensorToMesh(mc.mesh), memory_config=ttnn.DRAM_MEMORY_CONFIG)
@@ -174,8 +181,8 @@ class TPDecoder:
             else:
                 dts_h = ttnn.get_device_tensors(mdl.head)
                 V_tot = int(mdl.embed.shape[0])
-                assert V_tot % (2 * 32) == 0, V_tot
-                V_ = V_tot // 2
+                assert V_tot % (ND * 32) == 0, V_tot
+                V_ = V_tot // ND
                 parts = []
                 for dt in dts_h:
                     hw = ttnn.to_torch(dt)[:, :V_].contiguous()
@@ -197,6 +204,8 @@ class TPDecoder:
                 print("[LEVER LMH_AMAX active] fused LMHead argmax + LMH_NOOUT", flush=True)
         self.ple_buf = rep(z4, ttnn.bfloat16, ttnn.TILE_LAYOUT)
         self.ple_emb = rep(torch.zeros(1, 1, 1, H, dtype=torch.bfloat16), ttnn.bfloat16, ttnn.TILE_LAYOUT)
+        if os.environ.get("Q4_PLE_RAM_CACHE", "0") == "1" and getattr(mdl, "ples", None):
+            mdl.ples[0].warm_ram_cache()
         if PLE_OVL and DEV3 and not DEV3_CHECK:
             self.ple_h_in = rep(z4, ttnn.bfloat16, ttnn.TILE_LAYOUT)
             self.ple_emb_rm = rep(torch.zeros(1, 1, 1, H, dtype=torch.bfloat16), ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)
@@ -208,20 +217,88 @@ class TPDecoder:
             self._ple_host_borrowed = float(chk.reshape(-1)[0]) == 3.5
             self._ple_host_buf.zero_()
             print(f"[LEVER PLE_OVL active] 2-seg Layer-0 overlap + 4KB RM borrowed={self._ple_host_borrowed} + TILE-direct DEV3", flush=True)
-            if PLE_FUSE and ND == 1:
+            if PLE_FUSE:
                 import fl_plefuse
                 self._fl_plefuse = fl_plefuse
-                self._ple_wkv = fl_plefuse.build_w_kv(mdl)
-                print("[LEVER PLE_FUSE active] fused [ple_kp|ple_vp] matmul + 68-core single-program DevPLEFinish (40 -> 2 ops)", flush=True)
-        if RT9_FUSE and SH9 and ND == 1:
+                if os.environ.get("Q4_PLE_FUSE_DL", "1") == "1":
+                    self._pkv_dl = fl_plefuse.build_pkv_dl(mdl)
+                    print("[LEVER PLE_FUSE active] 16c DramLin pkv_dl + 68-core single-program DevPLEFinish (40 -> 2 ops)", flush=True)
+                else:
+                    self._ple_wkv = fl_plefuse.build_w_kv(mdl)
+                    print("[LEVER PLE_FUSE active] fused [ple_kp|ple_vp] matmul + 68-core single-program DevPLEFinish (40 -> 2 ops)", flush=True)
+        if LMH_INK and LMH_AMAX and LMH_TOPK <= 0 and ND == 4 and TP4_SMALL_CCL and TP4_FAST_CCL and TP4_FAST_IO:
+            self._ag4 = mc._get_ring_ag4()
+            self.lmh_amax_ag = self._ag4.alloc_small_out_l1(mc.mesh, 1, 16, ttnn.uint32)
+            self._lmh_amax_ag_c0 = ttnn.get_device_tensors(self.lmh_amax_ag)[0]
+            print("[LEVER PLAIN_SMALL_CCL active] 1-op 2-core RingAG4 + Card-0 L1 lmh_amax D2H", flush=True)
+        else:
+            self._ag4 = None
+            self.lmh_amax_ag = None
+            self._lmh_amax_ag_c0 = None
+        self._gdn_in_1d = (os.environ.get("Q4_GDN_IN_1D", "0") == "1") and (ND > 1)
+        self._gdn_in_1d_lofi = os.environ.get("Q4_GDN_IN_1D_LOFI", "0") == "1"
+        self._gdn_out_1d = os.environ.get("Q4_GDN_OUT_1D", "0") == "1"
+        self._ip_w1d = {}
+        self._gdn_in_pc = None
+        self._gdn_out_pc = None
+        self._gdn_ck_lofi = None
+        if self._gdn_in_1d or self._gdn_out_1d:
+            self._gdn_ck_lofi = ttnn.init_device_compute_kernel_config(
+                mc.mesh.arch(), math_fidelity=ttnn.MathFidelity.LoFi,
+                math_approx_mode=False, fp32_dest_acc_en=False, packer_l1_acc=True,
+            )
+        if self._gdn_in_1d:
+            for L_, lay_ in enumerate(mdl.layers):
+                if lay_["type"] == "linear_attention" and "gq" in lay_ and getattr(lay_["gq"], "ipds", None) is not None:
+                    self._ip_w1d[L_] = ttnn.to_memory_config(lay_["gq"].ipds.w, ttnn.DRAM_MEMORY_CONFIG)
+            if self._ip_w1d:
+                nt_ip = int(next(iter(self._ip_w1d.values())).shape[-1]) // 32
+                gs = mc.mesh.compute_with_storage_grid_size()
+                gy_ip = 8
+                while nt_ip % gy_ip != 0 and gy_ip > 1:
+                    gy_ip -= 1
+                gx_ip = nt_ip // gy_ip
+                pcn_ip = 1
+                if gx_ip > gs.x or gy_ip > gs.y:
+                    if nt_ip % 2 == 0 and (nt_ip // 2) <= gs.x * 6:
+                        pcn_ip, gx_ip, gy_ip = 2, min(gs.x, 11), 6
+                    else:
+                        pcn_ip, gx_ip, gy_ip = 1, gs.x, gs.y
+                self._gdn_in_pc = ttnn.MatmulMultiCoreReuseMultiCast1DProgramConfig(
+                    compute_with_storage_grid_size=ttnn.CoreCoord(gx_ip, gy_ip),
+                    in0_block_w=8, out_subblock_h=1, out_subblock_w=pcn_ip,
+                    out_block_h=1, out_block_w=pcn_ip, per_core_M=1, per_core_N=pcn_ip,
+                    fuse_batch=True, fused_activation=None, mcast_in0=True,
+                )
+                fid_s = "LoFi" if self._gdn_in_1d_lofi else "HiFi2"
+                print(f"[LEVER PLAIN_GDN_IN_1D active] {gx_ip}x{gy_ip} pcn={pcn_ip} 1D-mcast bf8 ({fid_s})", flush=True)
+        if self._gdn_out_1d:
+            self._gdn_out_pc = ttnn.MatmulMultiCoreReuseMultiCast1DProgramConfig(
+                compute_with_storage_grid_size=ttnn.CoreCoord(11, 6),
+                in0_block_w=8, out_subblock_h=1, out_subblock_w=1,
+                out_block_h=1, out_block_w=1, per_core_M=1, per_core_N=1,
+                fuse_batch=True, fused_activation=None, mcast_in0=True,
+            )
+            print("[LEVER PLAIN_GDN_OUT_1D active] 11x6 1D-mcast GDN out-proj LoFi", flush=True)
+        if RT9_FUSE and SH9:
             import rt9
             self._rt9 = rt9.Router9Fused(mc.mesh)
+            rep_rt9 = ttnn.ReplicateTensorToMesh(mc.mesh)
+            for lay_ in mdl.layers:
+                if "router_sh9" in lay_ and "router_sh9_pk" not in lay_:
+                    rw_h = ttnn.to_torch(ttnn.get_device_tensors(lay_["router_sh9"])[0]).float().reshape(H, 288)
+                    lay_["router_sh9_pk"] = ttnn.from_torch(
+                        rt9.pack_w_rt9(rw_h), dtype=self._rt9.dtype, layout=ttnn.TILE_LAYOUT,
+                        device=mc.mesh, memory_config=ttnn.DRAM_MEMORY_CONFIG, mesh_mapper=rep_rt9,
+                    )
         if DPOS:
             self.st.build_dpos(rep, (mdl.cos_all, mdl.sin_all), int(os.environ.get("Q4_DPOS_LIM", "4096")))
         if DEMB:
             assert ARGMAX_ON and not ONCARD, "Q4_DEMB needs the on-card argmax (Q4_ARGMAX=1, FLASH_ONCARD_ARGMAX=0)"
             self.emb_dev = rep(mdl.embed.reshape(-1, H).to(torch.bfloat16).contiguous(), ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)
             self.tok_dev = rep(torch.zeros(1, 1, 1, 1, dtype=torch.int32), ttnn.uint32, ttnn.ROW_MAJOR_LAYOUT)
+            self._tok_dev_h = torch.zeros(1, 1, 1, 1, dtype=torch.int32)
+            self._tok_dev_mt = self.hrep(self._tok_dev_h, ttnn.uint32, ttnn.ROW_MAJOR_LAYOUT)
             self._tok_dev_val = None
             self._demb_said = False
         self.ry = [mc.dev_parts(mdl.zrow, ttnn.bfloat16, ttnn.TILE_LAYOUT) for _ in range(NL)]
@@ -249,8 +326,8 @@ class TPDecoder:
                 n_ = fb.RING
                 self.ring_idx = mc.dev_parts([torch.arange(n_, dtype=torch.int32).view(1, 1, 1, n_)] * ND, ttnn.uint16, ttnn.ROW_MAJOR_LAYOUT)
         if NOREAD:
-            assert DEVROUTE_ROWS and not OVERLAP and (ND == 1 or os.environ.get("Q4_DF2_EP2", "0") == "1" or os.environ.get("Q4_EMMV_BF4BF8", "0") == "1") and mdl.swaps_per_token == 0 and self.ring is None, \
-                "FLASH_NOREAD needs FLASH_DEVROUTE_V=1, FLASH_OVERLAP=0, FLASH_ND=1 (or Q4_DF2_EP2=1 / Q4_EMMV_BF4BF8=1), FLASH_SWAPS=0" 
+            assert DEVROUTE_ROWS and not OVERLAP and (ND == 1 or os.environ.get("Q4_DF2_EP2", "0") == "1" or os.environ.get("Q4_DF2_EP4", "0") == "1") and mdl.swaps_per_token == 0 and self.ring is None, \
+                "FLASH_NOREAD needs FLASH_DEVROUTE_V=1, FLASH_OVERLAP=0, FLASH_ND=1 (or Q4_DF2_EP2=1), FLASH_SWAPS=0"
         self.plans = {lg: self._plan(lg) for lg in (False, True)}
         self.tm = {}
         self._capturing = False      # D4 SHMERGE: bookkeeping only since the b24b fix (_sm_for is no longer capture-gated; the first eager step warms the merged workload)
@@ -272,6 +349,10 @@ class TPDecoder:
                 self._ple_at = PLE_LAYERS[0] if PLE_LAYERS else -1
                 self._ple_prev = (PLE_LAYERS[0] - 1) if PLE_LAYERS else -1
                 print("[LEVER HCFUSE2_INJ active] 79/80 GatedResidual.inject fused into hc2 Phase 0 + compact inj_v", flush=True)
+        self._hc2_fuse_ag4 = (os.environ.get("Q4_HC2_FUSE_AG4", "0") == "1") and (ND == 4) and TP4_FAST_CCL and self._hc2_inj
+        self._ag4_fuse = mc._get_ring_ag4() if self._hc2_fuse_ag4 else None
+        if self._hc2_fuse_ag4:
+            print("[LEVER HC2_FUSE_AG4 active] 4-core Row-0 EDM (9,0..3) fused into M=1 hc2", flush=True)
 
     PLAIN_AQ = os.environ.get("FLASH_PLAIN_AQ", "1") == "1"
     PLAIN_SETR_C = os.environ.get("FLASH_PLAIN_SETR_C", "0") == "1"
@@ -311,7 +392,7 @@ class TPDecoder:
             if L + 1 < NL:
                 A(L + 1)
         cur.append(("OUT", None))
-        if DEMB:
+        if DEMB and ND == 1 and LMH_TOPK <= 0:
             cur.append(("DEMB_OUT", None))
         end("out")
         return segs
@@ -379,21 +460,22 @@ class TPDecoder:
         import fl_bsfp4 as _fb
         return _fb.EXF and not _fb.EPMODE_SLOT
 
-    def _gra_call(self, L, lay, o):
+    def _gra_call(self, L, lay, o, out_mc=None):
         if self._hc2_inj:
             hcf = self._fl_hc.get(lay["gra"], self.mc.mesh)
             if L == 0:
                 h = self.h_in
-                x, injb = hcf.call_hc2(h, compact_inj=True)
+                x, injb = hcf.call_hc2(h, compact_inj=True, out_mc=out_mc)
             elif L == self._ple_at:
                 h = self.ple_buf
-                x, injb = hcf.call_hc2(h, compact_inj=True)
+                x, injb = hcf.call_hc2(h, compact_inj=True, out_mc=out_mc)
             elif "pend_inj" in o:
-                hp, ivp, op = o.pop("pend_inj")
-                x, injb, h = hcf.call_hc2_inj(hp, ivp, op, write_h=True, compact_inj=True)
+                hp, ivp, op, *rest = o.pop("pend_inj")
+                use_fag = self._hc2_fuse_ag4 and (len(op.shape) < 4 or int(op.shape[1]) == 1)
+                x, injb, h = hcf.call_hc2_inj(hp, ivp, op, write_h=True, compact_inj=True, out_mc=out_mc, fuse_ar=(rest[0] if rest else False), ag4=(self._ag4_fuse if use_fag else None))
             else:
                 h = o["h"]
-                x, injb = hcf.call_hc2(h, compact_inj=True)
+                x, injb = hcf.call_hc2(h, compact_inj=True, out_mc=out_mc)
             o.update(h=h, injb=injb, x=x)
             return x
         h = self.h_in if L == 0 else (self.ple_buf if L == PLE_LAYERS[0] else o["h"])
@@ -403,6 +485,7 @@ class TPDecoder:
 
     def _post(self, lay, o):
         mc, c = self.mc, ckc()
+        fuse_ar_mo = False
         if globals().get("ND") == 1 and (
             (os.environ.get("Q4_GDN_L1_MO", "0") == "1" and not o["mo"].memory_config().is_sharded())
             or (self._hc2_inj and HC2_SHARD_MO and o["mo"].memory_config().is_sharded())
@@ -411,6 +494,18 @@ class TPDecoder:
                 self._l1mo_said = True
                 print("[LEVER GDN_L1_MO active] ND=1: skipping redundant mo -> DRAM reshard before inject", flush=True)
             mo = o["mo"]
+        elif globals().get("ND") > 1 and TP4_FAST_CCL and self._hc2_inj:
+            mo_raw = o["mo"]
+            mo_l1 = mo_raw if mo_raw.memory_config().buffer_type == ttnn.BufferType.L1 else ttnn.to_memory_config(mo_raw, ttnn.L1_MEMORY_CONFIG)
+            if self._hc2_fuse_ag4:
+                mo = mo_l1
+            else:
+                if mo_l1.memory_config().is_sharded():
+                    mo_l1 = ttnn.to_memory_config(mo_l1, ttnn.L1_MEMORY_CONFIG)
+                if len(mo_l1.shape) != 4 or int(mo_l1.shape[1]) != 1:
+                    mo_l1 = ttnn.reshape(mo_l1, (1, 1, 1, H))
+                mo = mc.all_gather_l1(mo_l1)
+            fuse_ar_mo = True
         else:
             mo = mc.allreduce(ttnn.to_memory_config(o["mo"], ttnn.DRAM_MEMORY_CONFIG))
         if self._hc2_inj:
@@ -419,7 +514,8 @@ class TPDecoder:
             fin_patched = (L_ == NL - 1 and type(self.m.final) is not GatedResidual)
             sm_may = None if SH9 else self._sm.get(L_)
             grm_compact = (L_ != self._ple_prev) and (not fin_patched) and (not self._use_moetail(L_, o["h"], sm_may))
-            xm, injm, h = hcf.call_hc2_inj(o["h"], o["injb"], mo, write_h=True, compact_inj=grm_compact)
+            use_fag = self._hc2_fuse_ag4 and fuse_ar_mo
+            xm, injm, h = hcf.call_hc2_inj(o["h"], o["injb"], mo, write_h=True, compact_inj=grm_compact, fuse_ar=fuse_ar_mo, ag4=(self._ag4_fuse if use_fag else None))
         else:
             h = GatedResidual.inject(o["h"], o["injb"], mo)
             xm, injm = lay["grm"](h)
@@ -427,11 +523,12 @@ class TPDecoder:
             o.update(h=h, xm=xm, injm=injm, sh=lay["shared"](xm), smL=None)
             return
         pool = self.m.pools[lay["L"]] if DEVROUTE else None
-        if (SH9 and (ND == 1 or type(pool).__name__ == "Bf4Bf8Pool") and RTDS and DEVROUTE and DEVROUTE_ROWS and COMBFUSE
+        is_bf = type(pool).__name__ == "Bf4Bf8Pool"
+        if (SH9 and (ND == 1 or is_bf) and RTDS and DEVROUTE and DEVROUTE_ROWS and COMBFUSE
                 and xm.shape[-2] == 1 and ("router_sh9_pk" in lay or "router_sh9" in lay)
                 and type(pool).__name__ in ("BsPool", "Bf4Bf8Pool") and getattr(pool, "dedup", None) is None
-                and getattr(pool, "ident_tab", False)):
-            if ND == 1 and RT9_FUSE and "router_sh9_pk" in lay:
+                and (is_bf or getattr(pool, "ident_tab", False))):
+            if RT9_FUSE and "router_sh9_pk" in lay:
                 v, ids = self._rt9(xm, lay["router_sh9_pk"])
             else:
                 lg = ttnn.matmul(xm, lay["router_sh9"], program_config=_rtds_cfg(xm.device(), lay["router_sh9"]),
@@ -448,7 +545,7 @@ class TPDecoder:
             if DEVROUTE_ROWS:
                 ids, v, info = pool.route_dev_rows(lg)
                 o.update(pids=ttnn.to_memory_config(ids, ttnn.DRAM_MEMORY_CONFIG), pv=ttnn.to_memory_config(v, ttnn.DRAM_MEMORY_CONFIG),
-                         pslots=ids, pw=(v if COMBFUSE else ttnn.reshape(v, (1, K, 1, 1))))
+                         pslots=ids, pw=(v if (COMBFUSE or getattr(pool, "flat_pw", False)) else ttnn.reshape(v, (1, K, 1, 1))))
                 if not NOREAD:
                     o["xr"] = ttnn.to_layout(ttnn.concat([ttnn.typecast(xm, ttnn.float32), info], dim=-1), ttnn.ROW_MAJOR_LAYOUT)
             else:
@@ -480,19 +577,54 @@ class TPDecoder:
                 ttnn.copy(o["out"], self.tok_dev)
                 continue
             if kind in ("A", "A1"):
-                x = self._gra_call(L, lay, o)
                 if lay["type"] == "linear_attention":
-                    if "gq" in lay:
-                        from fl_gdnq import gdn_rows_q
-                        mo_raw = gdn_rows_q(lay["mix"], lay["gq"], ttnn.reshape(x, (1, 1, H)), [])
+                    gq = lay.get("gq")
+                    use_ip_sh = (self._hc2_inj and HC2_SHARD_HANDOFF and not self._gdn_in_1d
+                                 and gq is not None and getattr(gq, "ipds", None) is not None
+                                 and getattr(gq.ipds, "lev", None) is None)
+                    x = self._gra_call(L, lay, o, out_mc=(gq.ipds.amc if use_ip_sh else None))
+                    if gq is not None:
+                        if use_ip_sh:
+                            import fl_gdnq as _fg
+                            row = gq.ipds.call_sharded(x, out_sharded=_fg.OPT)
+                            if self._gdn_out_1d:
+                                mo_raw = ttnn.matmul(gq(row), lay["mix"].weights.o_proj_weight, program_config=self._gdn_out_pc, compute_kernel_config=self._gdn_ck_lofi, memory_config=ttnn.L1_MEMORY_CONFIG)
+                            else:
+                                opds = getattr(gq, "opds", None)
+                                if _fg.OPT and _fg.OUT_L1 and opds is not None and getattr(opds, "gdn_shard_div", 0) > 0:
+                                    mo_raw = opds.call_sharded(gq(row, out_amc=opds.amc, out_sharded_noc=opds.amc_noc, shard_div=opds.gdn_shard_div))
+                                else:
+                                    mo_raw = opds(gq(row)) if opds is not None else ttnn.linear(gq(row), lay["mix"].weights.o_proj_weight, memory_config=ttnn.L1_MEMORY_CONFIG, compute_kernel_config=lay["mix"].compute_kernel_config_decode)
+                        elif (self._gdn_in_1d or self._gdn_out_1d) and getattr(gq.ipds, "direct_mm", None) is None:
+                            x3 = ttnn.reshape(x, (1, 1, H))
+                            if self._gdn_in_1d and L in self._ip_w1d:
+                                ck_in = self._gdn_ck_lofi if self._gdn_in_1d_lofi else lay["mix"].compute_kernel_config_decode
+                                row = ttnn.matmul(x3, self._ip_w1d[L], program_config=self._gdn_in_pc, compute_kernel_config=ck_in, memory_config=ttnn.L1_MEMORY_CONFIG)
+                            else:
+                                row = gq.ipds(x3)
+                            if self._gdn_out_1d:
+                                mo_raw = ttnn.matmul(gq(row), lay["mix"].weights.o_proj_weight, program_config=self._gdn_out_pc, compute_kernel_config=self._gdn_ck_lofi, memory_config=ttnn.L1_MEMORY_CONFIG)
+                            else:
+                                opds = getattr(gq, "opds", None)
+                                import fl_gdnq as _fg
+                                if _fg.OPT and _fg.OUT_L1 and opds is not None and getattr(opds, "gdn_shard_div", 0) > 0:
+                                    mo_raw = opds.call_sharded(gq(row, out_amc=opds.amc, out_sharded_noc=opds.amc_noc, shard_div=opds.gdn_shard_div))
+                                else:
+                                    mo_raw = opds(gq(row)) if opds is not None else ttnn.linear(gq(row), lay["mix"].weights.o_proj_weight, memory_config=ttnn.L1_MEMORY_CONFIG, compute_kernel_config=lay["mix"].compute_kernel_config_decode)
+                        else:
+                            from fl_gdnq import gdn_rows_q
+                            mo_raw = gdn_rows_q(lay["mix"], lay["gq"], ttnn.reshape(x, (1, 1, H)), [])
                         o["mo"] = mo_raw if mo_raw.memory_config().is_sharded() else ttnn.reshape(mo_raw, (1, 1, 1, H))
                     else:
                         o["mo"] = ttnn.reshape(lay["mix"].forward(ttnn.reshape(x, (1, 1, H)), mode="recurrent"), (1, 1, 1, H))
                 else:
                     qf = getattr(lay["mix"], "qsafuse", None)
                     if QSA_FUSE and qf is not None and kind == "A":
-                        o["mo"] = qf(x, s, self.st)
+                        use_qkv_sh = self._hc2_inj and HC2_SHARD_HANDOFF
+                        x = self._gra_call(L, lay, o, out_mc=(qf.qkv_dl.amc if use_qkv_sh else None))
+                        o["mo"] = qf(x, s, self.st, in_sharded=use_qkv_sh)
                     else:
+                        x = self._gra_call(L, lay, o)
                         q, gate, tb = lay["mix"].decode_part1(x, s, self.st, kind == "A1")
                         o.update(q=q, gate=gate, tb=tb)
                         if kind == "A":
@@ -504,7 +636,11 @@ class TPDecoder:
                 self._post(lay, o)
             elif kind == "AQ":
                 x = self._gra_call(L, lay, o)
-                o["mo"] = lay["mix"].decode_rows(x, s, [self.st], (True,))
+                lb = getattr(lay["mix"], "_long_bf8", None)
+                if lb is not None and getattr(lb, "use_qkv_fuse", False):
+                    o["mo"] = lb.decode_rows(x, s, [self.st], (True,))
+                else:
+                    o["mo"] = lay["mix"].decode_rows(x, s, [self.st], (True,))
                 self._post(lay, o)
             elif kind == "B1":
                 pool = mdl.pools[L]
@@ -535,32 +671,58 @@ class TPDecoder:
                     continue
                 if pool is not None:
                     if o.get("sh9"):
-                        part = pool(o["xm"], o["pslots"], o["pw"], sh=None, sh9=True)
+                        xm_in = o["xm"]
+                        if type(pool).__name__ == "Bf4Bf8Pool" and os.environ.get("Q4_EMMV_BF_ABF8", "0") == "1" and xm_in.dtype != ttnn.bfloat8_b:
+                            xm_in = ttnn.typecast(xm_in, ttnn.bfloat8_b, memory_config=ttnn.L1_MEMORY_CONFIG)
+                        part = pool(xm_in, o["pslots"], o["pw"], sh=None, sh9=True)
                     elif getattr(pool, "dedup", None) is not None and DEVROUTE_ROWS:
                         part = ttnn.add(part, pool.dedup(pool, o["xm"], o["pids"], o["pv"], 1))
                     elif getattr(pool, "dedup", None) is not None and not DEVROUTE:
                         part = ttnn.add(part, pool.dd(o["xm"]))
                     else:
                         sl, pw = (o["pslots"], o["pw"]) if DEVROUTE else pool.unpack()
-                        if COMBFUSE and DEVROUTE and o["xm"].shape[-2] == 1:
+                        if getattr(pool, "flat_pw", False):
+                            part = pool(o["xm"], sl, pw, sh=part)
+                        elif COMBFUSE and DEVROUTE and o["xm"].shape[-2] == 1:
                             sm = o.get("smL")            # D4 SHMERGE: the call is byte-identical to production when sm is None
                             part = (pool(o["xm"], sl, pw, sh=part, sm=sm) if sm is not None
                                     else pool(o["xm"], sl, pw, sh=part))
                         else:
                             part = ttnn.add(part, pool(o["xm"], sl, pw))
-                if not (SKIP_ZERO_RY and ND == 1 and self.ry_zero[L] and (pool is None or getattr(pool, "ident_tab", False))):
+                is_bf = type(pool).__name__ == "Bf4Bf8Pool"
+                if not (SKIP_ZERO_RY and (ND == 1 or is_bf) and self.ry_zero[L] and (pool is None or is_bf or getattr(pool, "ident_tab", False))):
                     part = ttnn.add(part, self.ry[L])
-                part = mc.allreduce(part)
                 fin_patched = (L == NL - 1 and type(mdl.final) is not GatedResidual)
-                if self._hc2_inj and L != self._ple_prev and not fin_patched:
-                    o["pend_inj"] = (o["h"], o["injm"], part)
+                if ND > 1 and TP4_FAST_CCL:
+                    if self._hc2_inj and L != self._ple_prev and not fin_patched:
+                        if self._hc2_fuse_ag4:
+                            o["pend_inj"] = (o["h"], o["injm"], part, True)
+                        else:
+                            part_ag = mc.all_gather_l1(part)
+                            o["pend_inj"] = (o["h"], o["injm"], part_ag, True)
+                    else:
+                        part = ttnn.sum(mc.all_gather_l1(part), dim=1, keepdim=True)
+                        o["h"] = GatedResidual.inject(o["h"], o["injm"], part)
                 else:
-                    o["h"] = GatedResidual.inject(o["h"], o["injm"], part)
+                    part = mc.allreduce(part)
+                    if self._hc2_inj and L != self._ple_prev and not fin_patched:
+                        o["pend_inj"] = (o["h"], o["injm"], part)
+                    else:
+                        o["h"] = GatedResidual.inject(o["h"], o["injm"], part)
             elif kind == "PLE_SAVE":
                 ttnn.copy(o["h"], self.ple_h_in)
             elif kind == "PLE":
                 if PLE_OVL and DEV3 and not DEV3_CHECK and not self._long_ctx:
-                    if PLE_FUSE and hasattr(self, "_ple_wkv"):
+                    if PLE_FUSE and hasattr(self, "_pkv_dl"):
+                        pe = ttnn.to_layout(self.ple_emb_rm, ttnn.TILE_LAYOUT, memory_config=ttnn.L1_MEMORY_CONFIG)
+                        if getattr(self._pkv_dl, "direct_mm", None) is not None:
+                            pkv = self._pkv_dl(ttnn.reshape(pe, (1, 1, H)))
+                        else:
+                            pe_sh = ttnn.to_memory_config(ttnn.reshape(pe, (1, 1, H)), self._pkv_dl.amc)
+                            pkv = ttnn.linear(pe_sh, self._pkv_dl.w, program_config=self._pkv_dl.pcfg,
+                                              memory_config=self._pkv_dl.omc, compute_kernel_config=self._pkv_dl.ckc)
+                        o["ple_out"] = self._pf[s].run(pkv, self.ple_h_in, self.ple_buf)
+                    elif PLE_FUSE and hasattr(self, "_ple_wkv"):
                         pe = ttnn.to_layout(self.ple_emb_rm, ttnn.TILE_LAYOUT, memory_config=ttnn.L1_MEMORY_CONFIG)
                         pkv = ttnn.matmul(pe, self._ple_wkv, compute_kernel_config=c, memory_config=ttnn.L1_MEMORY_CONFIG)
                         o["ple_out"] = self._pf[s].run(pkv, self.ple_h_in, self.ple_buf)
@@ -580,8 +742,11 @@ class TPDecoder:
                         ttnn.copy(o["ple_out"], self.ple_buf)
             else:
                 if self._hc2_inj and "pend_inj" in o and type(mdl.final) is GatedResidual:
-                    hp, ivp, op = o.pop("pend_inj")
-                    fx, _ = self._fl_hc.get(mdl.final, self.mc.mesh).call_hc2_inj(hp, ivp, op, write_h=False, compact_inj=False)
+                    hp, ivp, op, *rest = o.pop("pend_inj")
+                    use_fag = self._hc2_fuse_ag4 and (len(op.shape) < 4 or int(op.shape[1]) == 1)
+                    fx, _ = self._fl_hc.get(mdl.final, self.mc.mesh).call_hc2_inj(
+                        hp, ivp, op, write_h=False, compact_inj=False, fuse_ar=(rest[0] if rest else False), ag4=(self._ag4_fuse if use_fag else None)
+                    )
                 else:
                     fx, _ = mdl.final(o["h"])
                 if ONCARD:
@@ -603,14 +768,18 @@ class TPDecoder:
                 elif ARGMAX_ON:
                     if LMH_INK and LMH_TOPK > 0:
                         fxb = fx if fx.dtype == ttnn.bfloat16 else ttnn.typecast(fx, ttnn.bfloat16)
-                        v_loc = self.lmh_ink.V if ND == 2 else VOCAB_REAL
+                        v_loc = self.lmh_ink.V if ND > 1 else VOCAB_REAL
                         self.lmh_ink(fxb, out=self.lmh_dummy_out, amax=self.lmh_topk_buf, valid=v_loc, rows=1, topk=LMH_TOPK, noout=True)
                         o["out"] = self.lmh_topk_buf
                     elif LMH_INK and LMH_AMAX:
                         fxb = fx if fx.dtype == ttnn.bfloat16 else ttnn.typecast(fx, ttnn.bfloat16)
-                        v_loc = self.lmh_ink.V if ND == 2 else VOCAB_REAL
+                        v_loc = self.lmh_ink.V if ND > 1 else VOCAB_REAL
                         self.lmh_ink(fxb, out=self.lmh_dummy_out, amax=self.lmh_amax_buf, valid=v_loc, noout=True)
-                        o["out"] = self.lmh_amax_buf if ND == 2 else ttnn.slice(self.lmh_amax_buf, [0, 0, 0, 1], [1, 1, 1, 2])
+                        if getattr(self, "lmh_amax_ag", None) is not None:
+                            self._ag4.ag_small_rm(self.lmh_amax_buf, self.lmh_amax_ag)
+                            o["out"] = self.lmh_amax_ag
+                        else:
+                            o["out"] = self.lmh_amax_buf if ND > 1 else ttnn.slice(self.lmh_amax_buf, [0, 0, 0, 1], [1, 1, 1, 2])
                     elif LMH_INK:
                         fxb = fx if fx.dtype == ttnn.bfloat16 else ttnn.typecast(fx, ttnn.bfloat16)
                         lg_rm = ttnn.to_layout(self.lmh_ink(fxb), ttnn.ROW_MAJOR_LAYOUT)
@@ -651,9 +820,8 @@ class TPDecoder:
         self._long_ctx = long_ctx          # D4 SHMERGE: _sm_for reads this (long-ctx plans keep the serial chain)
         self._hp("h_prepare_pos", tp0); tp0 = time.perf_counter()
         if DEMB:
-            # pb42: the embedding row is gathered in the trace; the host writes only a token that differs from the
-            # on-card argmax of the previous step (first step after prefill)
-            if self._tok_dev_val != int(token):
+            # pb42: the embedding row is gathered in the trace; on ND==1 skip write if on-card argmax already matched
+            if ND > 1 or self._tok_dev_val != int(token):
                 ttnn.copy_host_to_device_tensor(hrep(torch.tensor(int(token), dtype=torch.int32).view(1, 1, 1, 1),
                                                      ttnn.uint32, ttnn.ROW_MAJOR_LAYOUT), self.tok_dev)
         else:
@@ -729,19 +897,26 @@ class TPDecoder:
                             i_cat = torch.cat(is_all, dim=0)
                             self._last_topk = (v_cat, i_cat)
                             result = torch.tensor([int(i_cat[int(v_cat.argmax())])])
-                        elif LMH_INK and LMH_AMAX and ND == 2:
+                        elif LMH_INK and LMH_AMAX and ND > 1 and getattr(self, "_lmh_amax_ag_c0", None) is not None:
+                            rc = ttnn.to_torch(self._lmh_amax_ag_c0).view(torch.int32).numpy().view(np.uint32).reshape(ND, 16)
+                            c_best = int(np.argmax(rc[:, 0]))
+                            result = torch.tensor([int(rc[c_best, 1]) + c_best * self.lmh_ink.V])
+                        elif LMH_INK and LMH_AMAX and ND > 1:
                             hs = mc.hosts(so["out"])
-                            a0 = hs[0].view(torch.int32).numpy().view(np.uint32).reshape(-1)
-                            a1 = hs[1].view(torch.int32).numpy().view(np.uint32).reshape(-1)
-                            tok_w = int(a1[1]) + self.lmh_ink.V if int(a1[0]) > int(a0[0]) else int(a0[1])
+                            best_k, tok_w = -1, 0
+                            for c_, h_ in enumerate(hs):
+                                ac = h_.view(torch.int32).numpy().view(np.uint32).reshape(-1)
+                                kc = int(ac[0])
+                                if kc > best_k:
+                                    best_k = kc
+                                    tok_w = int(ac[1]) + c_ * self.lmh_ink.V
                             result = torch.tensor([tok_w])
                         else:
                             result = torch.tensor([int(mc.host0(so["out"]).reshape(-1)[0].item())])
                     else:
-                        _hv = getattr(self.m, "head_hv", None)
-                        result = torch.cat([x.float().reshape(-1)[:_hv] for x in mc.hosts(so["out"])])
+                        result = torch.cat([x.float().reshape(-1) for x in mc.hosts(so["out"])])
                 self._hp("h_out_read_wait", tq)
-                if DEMB and result is not None:
+                if DEMB and LMH_TOPK <= 0 and result is not None:
                     self._tok_dev_val = int(result.reshape(-1)[0])
                 self._add("out", t0)
             elif end[0] == "b1":

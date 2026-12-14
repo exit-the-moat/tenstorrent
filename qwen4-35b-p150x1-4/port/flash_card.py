@@ -416,8 +416,20 @@ class HostPLE:
         list(self._pool.map(work, parts))
         return self._decode(out)
 
+    def embed_rows_batch_u8(self, tokens):
+        """Append several tokens; returns raw uint8 n-gram embeddings [n, H] (for PFL_PLE_U8=1)."""
+        import pf_fast_c
+        if os.environ.get("PFL_PLE_C_FAST", "0") == "1":
+            return pf_fast_c.ple_ngram_fetch_u8(self, tokens, EOS)
+        return pf_fast_c.ple_fetch_u8(self, self.ngram_ids_batch(tokens)).reshape(len(tokens), -1)
+
     def embed_rows_batch(self, tokens):
         """Append several tokens; returns their n-gram embeddings [n, 2560]."""
+        if os.environ.get("PFL_PLE_U8", "0") == "1" and os.environ.get("PFL_PLE_FAST", "0") == "1" and self.fp8 and len(tokens) >= 32:
+            return self.embed_rows_batch_u8(tokens)
+        if os.environ.get("PFL_PLE_FAST", "0") == "1" and self.fp8 and len(tokens) >= 8:
+            import pf_fast_c
+            return pf_fast_c.ple_fetch_bf16(self, self.ngram_ids_batch(tokens)).reshape(len(tokens), -1)
         if PLE_FAST_Q4:
             return self.fetch_rows_lut(self.ngram_ids_batch(tokens)).reshape(len(tokens), -1).to(torch.bfloat16).float()
         if os.environ.get("PLE_FAST", "1") == "1":

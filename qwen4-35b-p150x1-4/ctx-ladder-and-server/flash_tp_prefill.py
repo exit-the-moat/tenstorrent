@@ -3,7 +3,6 @@
 # replicated), grouped routed experts per card in lockstep (both cards run each group round with common shapes;
 # a card without work in a round runs a zero-weight dummy), experts missing on their owner swapped into slots first.
 import time
-import q4_presets as _q4p; _q4p.apply_defaults()
 import numpy as np
 import torch
 import ttnn
@@ -16,7 +15,7 @@ from flash_tp import ND
 
 TILE = 32
 import os
-OVERLAP_ON = os.environ.get("PFL_OVERLAP", "1") == "1"   # see flash_tp_moe2.BlockMoE
+OVERLAP_ON = os.environ.get("PFL_OVERLAP", "0") == "1"   # see flash_tp_moe2.BlockMoE
 M_BUCKETS = tuple(m for m in (32, 64, 96, 128, 192, 256, 384, 512) if m <= int(os.environ.get("FLASH_MMAX", "256")))
 A_GROUP = int(os.environ.get("FLASH_AGROUP", "64"))
 
@@ -63,7 +62,6 @@ class TPPrefill:
         self._capture_taps_n = int(n_tail)
 
     def release_prefill_taps(self):
-        """Deallocate any captured prefill tail taps and disarm capture."""
         taps = getattr(self, "_prefill_taps", None)
         if taps:
             for t in taps.values():
@@ -74,7 +72,6 @@ class TPPrefill:
         self._prefill_taps_meta = None
 
     def take_prefill_taps(self):
-        """Return (tap_list_5, P_exact, meta) for layers (20,24,28,32,36) and disarm capture (caller owns tensors)."""
         taps = getattr(self, "_prefill_taps", {})
         meta = getattr(self, "_prefill_taps_meta", None)
         self._capture_taps_n = 0
@@ -262,34 +259,41 @@ class TPPrefill:
             return ttnn.reshape(mix.forward(ttnn.reshape(x, (1, C, H)), mode="chunk", valid_len=valid), (1, 1, C, H))
         outs = []
         for st in range(0, C, gmax):
-            v = min(max(valid - st, 0), gmax)
+            g_len = min(gmax, C - st)
+            v = min(max(valid - st, 0), g_len)
             if v == 0:      # all padding: zeros in the dtype of the computed sub-blocks (the first one always is)
-                outs.append(ttnn.zeros([1, 1, gmax, H], dtype=outs[0].dtype, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh))
+                outs.append(ttnn.zeros([1, 1, g_len, H], dtype=outs[0].dtype, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh))
                 continue
-            xs = ttnn.slice(x, [0, 0, st, 0], [1, 1, st + gmax, H])
-            if gp is not None and gmax >= 128 and gmax % 32 == 0:
+            xs = ttnn.slice(x, [0, 0, st, 0], [1, 1, st + g_len, H])
+            if gp is not None and g_len >= 128 and g_len % 32 == 0:
                 outs.append(gp(xs, valid_len=v))
             else:
-                outs.append(ttnn.reshape(mix.forward(ttnn.reshape(xs, (1, gmax, H)), mode="chunk", valid_len=v), (1, 1, gmax, H)))
+                outs.append(ttnn.reshape(mix.forward(ttnn.reshape(xs, (1, g_len, H)), mode="chunk", valid_len=v), (1, 1, g_len, H)))
         return ttnn.concat(outs, dim=2)
 
     def _rope_bufs(self, start, C):
         mdl, mc = self.m, self.mc
         if os.environ.get("PFL_EMB_FAST", "0") == "1" and (ND == 1 or os.environ.get("PFL_TP2_FAST", "0") == "1"):
-            rc = getattr(self, "_rope_cache", None)
-            if rc is None:
-                rc = self._rope_cache = {}
-            key = (start, C)
-            if key not in rc:
-                if os.environ.get("PFL_DENSE_MAX_LK") and len(rc) >= 2:
-                    for old_k in list(rc.keys()):
-                        oc, os_ = rc.pop(old_k)
-                        ttnn.deallocate(oc); ttnn.deallocate(os_)
-                c_ = mdl.cos_all[start:start + C].view(1, 1, C, 64).to(torch.bfloat16)
-                s_ = mdl.sin_all[start:start + C].view(1, 1, C, 64).to(torch.bfloat16)
-                rc[key] = (ttnn.tilize(mc.rep(c_, ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)),
-                           ttnn.tilize(mc.rep(s_, ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)))
-            return rc[key]
+            if start == 0:
+                rc = getattr(self, "_rope_cache", None)
+                if rc is None:
+                    rc = self._rope_cache = {}
+                key = (start, C)
+                if key not in rc:
+                    c_ = mdl.cos_all[start:start + C].view(1, 1, C, 64).to(torch.bfloat16)
+                    s_ = mdl.sin_all[start:start + C].view(1, 1, C, 64).to(torch.bfloat16)
+                    _cr = mc.rep(c_, ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)
+                    _sr = mc.rep(s_, ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)
+                    rc[key] = (ttnn.tilize(_cr), ttnn.tilize(_sr))
+                    ttnn.deallocate(_cr); ttnn.deallocate(_sr)
+                return rc[key]
+            c_ = mdl.cos_all[start:start + C].view(1, 1, C, 64).to(torch.bfloat16)
+            s_ = mdl.sin_all[start:start + C].view(1, 1, C, 64).to(torch.bfloat16)
+            _cr = mc.rep(c_, ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)
+            _sr = mc.rep(s_, ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)
+            cos = ttnn.tilize(_cr); sin = ttnn.tilize(_sr)
+            ttnn.deallocate(_cr); ttnn.deallocate(_sr)
+            return cos, sin
         c_ = mdl.cos_all[start:start + C].view(1, 1, C, 64).to(torch.bfloat16)
         s_ = mdl.sin_all[start:start + C].view(1, 1, C, 64).to(torch.bfloat16)
         return mc.rep(c_), mc.rep(s_)
@@ -322,7 +326,6 @@ class TPPrefill:
             x, injb = gr_rows(lay["gra"], h)
         if sp_active:
             x = mc.allgather_seq(x)
-        # Opt-in Q4_DF2_SEED_PREFILL_TAPS=1: capture tail K rows of pre-mixer x at DFlash2 tap layers (20,24,28,32,36)
         _ct_n = getattr(self, "_capture_taps_n", 0)
         if _ct_n > 0 and L in (20, 24, 28, 32, 36):
             _k = min(int(valid), int(_ct_n))
@@ -348,7 +351,10 @@ class TPPrefill:
             o = lay["mix"].prefill(x, s, start, valid, cos, sin); st("mix_qsa", t)
         t = time.time()
         o_red = mc.reduce_scatter_seq(o) if sp_active else mc.allreduce(o)
+        if hc_fast and o_red.dtype not in (ttnn.bfloat16, ttnn.bfloat8_b):
+            o_red = ttnn.typecast(o_red, ttnn.bfloat16)
         if hc_fast:
+            import hc_prefill_fast as HP
             xm_bf8 = (os.environ.get("PFL_HC_XM_BF8", "0") == "1" and os.environ.get("PFL_HC_1PASS", "0") == "1"
                       and os.environ.get("PFL_MOE_V5", "0") == "1" and os.environ.get("PFL_SH_V2", "0") == "1")
             xm, injm, h = HP.gr_rows_fast(lay["grm"], h, o_prev=o_red, iv_prev=injb, write_h=True, out_bf8=xm_bf8)
@@ -563,7 +569,7 @@ class TPPrefill:
                     and not os.environ.get("PF_DBG") and getattr(self, "mtp", None) is None):
                 t0_r = ((valid - 1) // 32) * 32
                 ex_s = None if ex is None else ttnn.slice(ex, [0, 0, t0_r, 0], [1, 1, t0_r + 32, H])
-                if sh == "FUSED":
+                if isinstance(sh, str) and sh == "FUSED":
                     part_s = ex_s
                 elif isinstance(sh, tuple):
                     import fl_sh_pf
@@ -578,7 +584,7 @@ class TPPrefill:
                   and isinstance(sh, tuple) and L < last_L):
                 pend_inj = (h, injm, None, (sh[0], sh[1], ex, lay["shared"].h))
             else:
-                if sh == "FUSED":
+                if isinstance(sh, str) and sh == "FUSED":
                     part = ex
                 elif isinstance(sh, tuple):
                     import fl_sh_pf
@@ -610,6 +616,14 @@ class TPPrefill:
         mdl.pos[s] = start + valid
         if getattr(self, "mtp", None) is not None:             # MTP speculative decode: its layer caches over these rows
             self.mtp.prefill_rows(h, s, start, valid, C, cos, sin)
+        _rope_cached = (
+            start == 0
+            and os.environ.get("PFL_EMB_FAST", "0") == "1"
+            and (ND == 1 or os.environ.get("PFL_TP2_FAST", "0") == "1")
+        )
+        if not _rope_cached:
+            ttnn.deallocate(cos)
+            ttnn.deallocate(sin)
         if sp_active and valid >= 1:
             c_sp = C // ND
             tgt_c = (valid - 1) // c_sp
@@ -674,6 +688,8 @@ class TPPrefill:
             r_in = (valid - 1) - t0_r
             if pend_last32 is not None:
                 hp, ivp, op_s, t0_r = pend_last32
+                if op_s.dtype != ttnn.bfloat16:
+                    op_s = ttnn.typecast(op_s, ttnn.bfloat16)
                 hp_s = ttnn.slice(hp, [0, 0, t0_r, 0], [1, HC, t0_r + 32, H])
                 iv_s = (ttnn.slice(ivp, [0, 0, t0_r, 0], [1, 1, t0_r + 32, 32])
                         if (ivp.shape[1] == 1 and ivp.shape[-1] == 32)
@@ -684,6 +700,8 @@ class TPPrefill:
                 hp_s = ttnn.slice(hp, [0, 0, t0_r, 0], [1, HC, t0_r + 32, H])
                 iv_s = ttnn.slice(ivp, [0, 0, t0_r, 0], [1, 1, t0_r + 32, 32])
                 op_s = ttnn.slice(op, [0, 0, t0_r, 0], [1, 1, t0_r + 32, H])
+                if op_s.dtype != ttnn.bfloat16:
+                    op_s = ttnn.typecast(op_s, ttnn.bfloat16)
                 h_last = inject_rows(hp_s, iv_s, op_s)
             else:
                 h_last = ttnn.slice(h, [0, 0, t0_r, 0], [1, HC, t0_r + 32, H])
@@ -711,6 +729,8 @@ class TPPrefill:
                 hp_s = ttnn.slice(hp, [0, 0, t0_r, 0], [1, HC, t0_r + 32, H])
                 iv_s = ttnn.slice(ivp, [0, 0, t0_r, 0], [1, 1, t0_r + 32, 32])
                 op_s = ttnn.slice(op, [0, 0, t0_r, 0], [1, 1, t0_r + 32, H])
+                if op_s.dtype != ttnn.bfloat16:
+                    op_s = ttnn.typecast(op_s, ttnn.bfloat16)
                 h_last = inject_rows(hp_s, iv_s, op_s)
             else:
                 h_last = ttnn.slice(h, [0, 0, t0_r, 0], [1, HC, t0_r + 32, H])

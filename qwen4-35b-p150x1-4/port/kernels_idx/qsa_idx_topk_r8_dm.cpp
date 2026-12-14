@@ -67,6 +67,22 @@ static inline void build_heap_32(uint16_t* sc, uint32_t* bk) {
     }
 }
 
+
+template <uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load_impl(uint32_t p_pt, uint32_t pt_addr) {
+    constexpr auto pt_a = TensorAccessorArgs<OFF>();
+    const auto pt_acc = TensorAccessor(pt_a, pt_addr, PT_B);
+    noc_async_read(pt_acc.get_noc_addr(0), p_pt, PT_B);
+    return reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pt);
+}
+template <uint32_t U, uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load(uint32_t p_pt, uint32_t pt_addr) {
+    if constexpr (U == 1u) {
+        return _pt_load_impl<OFF, PT_B>(p_pt, pt_addr);
+    }
+    return nullptr;
+}
+
 void kernel_main() {
     constexpr uint32_t ROLE     = get_compile_time_arg_val(0); // 0=NCRISC(NOC_0), 1=BRISC(NOC_1)
     constexpr uint32_t R_ACT    = get_compile_time_arg_val(1); // 1..8
@@ -78,7 +94,9 @@ void kernel_main() {
     constexpr uint32_t ROW_TXB = KL * sizeof(Cand); // 256 B
     constexpr uint32_t N_CAND  = NC * KL;           // 3520
 
-    constexpr auto q_a    = TensorAccessorArgs<4>();
+    constexpr uint32_t USE_PT   = get_compile_time_arg_val(4);
+    constexpr uint32_t PT_BYTES = get_compile_time_arg_val(5);
+    constexpr auto q_a    = TensorAccessorArgs<6>();
     constexpr auto k_a    = TensorAccessorArgs<q_a.next_compile_time_args_offset()>();
     constexpr auto vlen_a = TensorAccessorArgs<k_a.next_compile_time_args_offset()>();
     constexpr auto out_a  = TensorAccessorArgs<vlen_a.next_compile_time_args_offset()>();
@@ -87,6 +105,7 @@ void kernel_main() {
     const uint32_t k_addr    = get_common_arg_val<uint32_t>(1);
     const uint32_t vlen_addr = get_common_arg_val<uint32_t>(2);
     const uint32_t out_addr  = get_common_arg_val<uint32_t>(3);
+    const uint32_t pt_addr   = (USE_PT == 1u) ? get_common_arg_val<uint32_t>(20) : 0u;
     const uint32_t cid       = get_arg_val<uint32_t>(0);
 
     const auto vlenT = TensorAccessor(vlen_a, vlen_addr, 64u);
@@ -101,6 +120,12 @@ void kernel_main() {
         cv.reserve_back(1);
         const uint32_t vl_l1 = cv.get_write_ptr();
         noc_async_read(vlenT.get_noc_addr(0), vl_l1, 64u);
+        const volatile tt_l1_ptr uint32_t* pt_ptr = nullptr;
+        if constexpr (USE_PT == 1u) {
+            CircularBuffer cpt(8);
+            cpt.reserve_back(1);
+            pt_ptr = _pt_load<USE_PT, out_a.next_compile_time_args_offset(), PT_BYTES>(cpt.get_write_ptr(), pt_addr);
+        }
         noc_async_read_barrier();
         invalidate_l1_cache();
 
@@ -137,7 +162,8 @@ void kernel_main() {
             const uint32_t k_l1 = ck.get_write_ptr();
             for (uint32_t j = 0; j < nb; j++) {
                 const uint32_t bt = cid + (i + j) * NC;
-                noc_async_read(kT.get_noc_addr(bt), k_l1 + j * PB_K, PB_K);
+                const uint32_t phys_bt = (USE_PT == 1u) ? ((pt_ptr[bt >> 3] << 3) | (bt & 7u)) : bt;
+                noc_async_read(kT.get_noc_addr(phys_bt), k_l1 + j * PB_K, PB_K);
             }
             noc_async_read_barrier();
             ck.push_back(16);

@@ -186,19 +186,23 @@ class DF2Verify:
             ttnn.allocate_tensor_on_device(ttnn.Shape([1, 1, R, H]), ttnn.bfloat16, TILE, dev, DRAM)
             for _ in TAPS
         ]
-        self.amax8 = ttnn.allocate_tensor_on_device(ttnn.Shape([1, 1, R, 16]), ttnn.uint32, RM, dev, DRAM)
+        self._ver_topk = int(os.environ.get("Q4_DF2_VER_TOPK", "0"))
+        self._am_w = (2 * self._ver_topk) if self._ver_topk > 0 else 16
+        self.amax8 = ttnn.allocate_tensor_on_device(ttnn.Shape([1, 1, R, self._am_w]), ttnn.uint32, RM, dev, DRAM)
         self.fast_io = os.environ.get("Q4_TP4_FAST_IO", "0") == "1"
         self.small_ccl = (os.environ.get("Q4_TP4_SMALL_CCL", "0") == "1") and (os.environ.get("Q4_TP4_FAST_CCL", "0") == "1") and self.nd == 4
+        self._use_ag4_amax = self.small_ccl and (R * self._am_w * 4 <= 2048)
         if self.fast_io and self.nd > 1:
-            if self.small_ccl:
+            if self._use_ag4_amax:
                 self._ag4 = mdl.mc._get_ring_ag4()
-                self.amax8_ag = self._ag4.alloc_small_out_l1(dev, R, 16, ttnn.uint32)
+                self.amax8_ag = self._ag4.alloc_small_out_l1(dev, R, self._am_w, ttnn.uint32)
             else:
                 self._ag4 = None
-                self.amax8_ag = ttnn.allocate_tensor_on_device(ttnn.Shape([1, self.nd, R, 16]), ttnn.uint32, RM, dev, DRAM)
+                self.amax8_ag = ttnn.allocate_tensor_on_device(ttnn.Shape([1, self.nd, R, self._am_w]), ttnn.uint32, RM, dev, DRAM)
         else:
             self._ag4 = None
             self.amax8_ag = None
+        self._last_topk = None
         self._amax8_ag_c0 = ttnn.get_device_tensors(self.amax8_ag)[0] if self.amax8_ag is not None else None
         self._host_opt = os.environ.get("Q4_DF2_HOST_OPT", "0")
         self._ver_blk = not (self._host_opt in ("1", "2") and self.amax8_ag is not None)
@@ -831,7 +835,10 @@ class DF2Verify:
             fx, _ = gr_rows(self.m.final, h)
         fx_l1 = fx if fx.memory_config().buffer_type == ttnn.BufferType.L1 else ttnn.to_memory_config(fx, L1)
         v_loc = min(C_.VOCAB, self.lmh.V)
-        self.lmh(fx_l1, amax=self.amax8, valid=v_loc, rows=self.R, noout=True, af=88)
+        if self._ver_topk > 0:
+            self.lmh(fx_l1, amax=self.amax8, valid=v_loc, rows=self.R, topk=self._ver_topk, noout=True)
+        else:
+            self.lmh(fx_l1, amax=self.amax8, valid=v_loc, rows=self.R, noout=True, af=88)
         if self.amax8_ag is not None:
             if self._ag4 is not None:
                 self._ag4.ag_small_rm(self.amax8, self.amax8_ag)
@@ -1078,7 +1085,35 @@ class DF2Verify:
                 self._run_seg1()
                 ttnn.synchronize_device(self.dev)
 
-        if self.amax8_ag is not None:
+        tk = self._ver_topk
+        if tk > 0:
+            if self.amax8_ag is not None:
+                dt_am = self._amax8_ag_c0 if self._amax8_ag_c0 is not None else ttnn.get_device_tensors(self.amax8_ag)[0]
+                a = ttnn.to_torch(dt_am).view(torch.int32).numpy().view(np.uint32).reshape(self.nd, self.R, 2 * tk)
+            else:
+                am_dts = ttnn.get_device_tensors(self.amax8)
+                a = np.stack(
+                    [ttnn.to_torch(dt).view(torch.int32).numpy().view(np.uint32).reshape(self.R, 2 * tk) for dt in am_dts],
+                    axis=0,
+                )
+            vals_list = []
+            ids_list = []
+            for c_ in range(self.nd):
+                vc = a[c_, :, :tk].view(np.float32).copy()
+                rc = a[c_, :, tk:2 * tk]
+                ic = rc.astype(np.int64) + c_ * self.lmh.V
+                bad = (rc == 0xFFFFFFFF) | (ic >= C_.VOCAB)
+                if np.any(bad):
+                    vc[bad] = -1e30
+                    ic[bad] = 0
+                vals_list.append(vc)
+                ids_list.append(ic)
+            vals_all = np.concatenate(vals_list, axis=1)
+            ids_all = np.concatenate(ids_list, axis=1)
+            self._last_topk = (vals_all, ids_all)
+            best_i = np.argmax(vals_all, axis=1)
+            v_ids = ids_all[self._r_idx, best_i].tolist()
+        elif self.amax8_ag is not None:
             dt_am = self._amax8_ag_c0 if self._amax8_ag_c0 is not None else ttnn.get_device_tensors(self.amax8_ag)[0]
             a = ttnn.to_torch(dt_am).view(torch.int32).numpy().view(np.uint32).reshape(self.nd, self.R, 16)
             best_c = np.argmax(a[:, :, 0], axis=0)

@@ -25,6 +25,7 @@ DF2_GDNFUSE = os.environ.get("DF2_GDNFUSE", "0") == "1"
 # Deliberately NOT a default flip in the shared ep0 tree: Drama 3 and qwen36 use the same GDN op and are
 # not gated on this change. QWEN36_GDN_FUSED_PREFILL=0 reverts.
 os.environ.setdefault("QWEN36_GDN_FUSED_PREFILL", "1")
+os.environ.setdefault("QWEN36_GDN_OBH", "1")
 import mmcfg
 from flash_card import (E, EPS, H, HC, I, K, LAYER_TYPES, PFX, WMAP, GatedResidual, HostExperts, HostPLE, ckc, hf,
                         compute_rope_freqs)
@@ -110,7 +111,10 @@ class MeshCtx:
         return ttnn.Topology.Linear
 
     def _ccl_links(self):
-        env_l = os.environ.get("Q4_DF2_CCL_LINKS", os.environ.get("PFL_CCL_LINKS", ""))
+        ov = int(os.environ.get("PFL_CCL_LINKS", "0"))
+        if ov > 0:
+            return ov
+        env_l = os.environ.get("Q4_DF2_CCL_LINKS", "")
         if env_l:
             return max(1, int(env_l))
         if ND == 4:
@@ -183,7 +187,7 @@ class MeshCtx:
         if ND == 1:
             return t
         M, N = t.shape[-2], t.shape[-1]
-        links = self._ccl_links() if os.environ.get("Q4_DF2_AR_FAST", "0") == "1" else 1
+        links = self._ccl_links() if (M >= 256 and (os.environ.get("PFL_CCL_FAST", "0") == "1" or os.environ.get("Q4_DF2_AR_FAST", "0") == "1")) else 1
         g = ttnn.experimental.all_gather_async(t, persistent_output_buffer=None, dim=1,
                                                multi_device_global_semaphore=self.ccl.get_and_cycle_ag_semaphore_handles(self.tp_axis),
                                                num_links=links, cluster_axis=self.tp_axis, topology=self._ccl_topo(),
@@ -199,6 +203,61 @@ class MeshCtx:
             ttnn.deallocate(g)
             return acc
         return ttnn.sum(g, dim=1, keepdim=True)
+
+    def reduce_scatter_seq(self, t):
+        """[1,1,M,N] partials -> [1,1,M//ND,N] reduced & sequence-sharded across dim=2 (opt-in PFL_SP_HC=1)."""
+        if ND == 1:
+            return t
+        links = min(self._ccl_links(), max(1, (t.shape[-2] // ND) // 32))
+        kw = dict(
+            persistent_output_buffers=None, dim=2,
+            multi_device_global_semaphore=self.ccl.get_and_cycle_rs_semaphore_handles(self.tp_axis),
+            barrier_semaphore=self.ccl.get_and_cycle_barrier_semaphore_handle(self.tp_axis),
+            num_links=links, memory_config=ttnn.DRAM_MEMORY_CONFIG,
+            intermediate_memory_config=ttnn.DRAM_MEMORY_CONFIG,
+            topology=self._ccl_topo(), cluster_axis=self.tp_axis,
+        )
+        if links == 4 and t.dtype == ttnn.bfloat8_b:
+            kw["chunks_per_sync"] = int(os.environ.get("PFL_RS_CPS", "4"))
+            kw["num_workers_per_link"] = int(os.environ.get("PFL_RS_NW", "4"))
+        return ttnn.experimental.reduce_scatter_minimal_async(t, **kw)
+
+    def allgather_seq(self, t):
+        """[1,1,M//ND,N] sequence-sharded -> [1,1,M,N] replicated across dim=2 (opt-in PFL_SP_HC=1)."""
+        if ND == 1:
+            return t
+        links = min(self._ccl_links(), max(1, t.shape[-2] // 32))
+        use_bf8 = os.environ.get("PFL_AG_BFP8", "0") == "1" and t.dtype == ttnn.bfloat16 and t.shape[-2] >= 256
+        tin = ttnn.typecast(t, ttnn.bfloat8_b) if use_bf8 else t
+        kw = dict(
+            persistent_output_buffer=None, dim=2,
+            multi_device_global_semaphore=self.ccl.get_and_cycle_ag_semaphore_handles(self.tp_axis),
+            num_links=links, cluster_axis=self.tp_axis, topology=self._ccl_topo(),
+            memory_config=ttnn.DRAM_MEMORY_CONFIG,
+            barrier_semaphore=self.ccl.get_and_cycle_barrier_semaphore_handle(self.tp_axis),
+        )
+        ag_nw = int(os.environ.get("PFL_AG_NW", "0"))
+        if ag_nw > 0 and links == 4:
+            kw["num_workers_per_link"] = ag_nw
+            ag_cps = int(os.environ.get("PFL_AG_CPS", "0"))
+            if ag_cps > 0:
+                kw["chunks_per_sync"] = ag_cps
+        g = ttnn.experimental.all_gather_async(tin, **kw)
+        if use_bf8:
+            ttnn.deallocate(tin)
+            out = ttnn.typecast(g, ttnn.bfloat16)
+            ttnn.deallocate(g)
+            return out
+        return g
+
+    def shard_h_seq(self, h):
+        """Replicated [1,HC,C,H] -> sequence-sharded [1,HC,C//ND,H] along dim=2 (device-only, 1.72 ms direct RS)."""
+        if ND == 1:
+            return h
+        hs = ttnn.multiply(h, 1.0 / ND)
+        out = self.reduce_scatter_seq(hs)
+        ttnn.deallocate(hs)
+        return out
 
 
 # ---------------- GDN: per-card head shard on the stock functional path ----------------
@@ -302,6 +361,9 @@ class TPShared:
         c, M, h = ckc(), x.shape[-2], self.h
         if self._shf_run is not None and 1 <= M <= 32 and x.dtype == ttnn.bfloat16 and x.layout == ttnn.TILE_LAYOUT:
             return self._shf_run(x, self._shf_p1, self._shf_p2)
+        if os.environ.get("PFL_SH_FAST", "0") == "1" and ND == 1 and M >= 128 and M % 32 == 0:
+            import fl_sh_pf
+            return fl_sh_pf.sh_forward(self, x)
         if self.dl is not None and M == 1:
             y = ttnn.reshape(self.dl(ttnn.reshape(x, (1, 1, x.shape[-1]))), (1, 1, M, self.dl.N))
         else:
@@ -684,6 +746,37 @@ class TPPool:
         return ttnn.to_memory_config(ttnn.reshape(ttnn.concat(outs, dim=2), (1, 1, R, H)), ttnn.DRAM_MEMORY_CONFIG)
 
 
+def compute_auto_max_ctx(
+    free_bytes: int,
+    largest_contig_bytes: int,
+    n_qsa: int,
+    nkv_card: int,
+    chunk: int = 8192,
+    headroom_gb: float = 3.0,
+    min_ctx: int = 65536,
+    max_cap: int = 0,
+    layout: str = "blk4",
+) -> int:
+    """Compute max paged-KV context filling stable free DRAM while reserving headroom for dynamic scratch."""
+    del layout
+    assert n_qsa > 0 and nkv_card > 0 and chunk > 0
+    kv_b_per_tok = n_qsa * 2 * nkv_card * 272
+    idx_b_per_tok = n_qsa * 34
+    fixed_idx_pad = n_qsa * int(chunk) * 34
+    avail_total = max(0, int(free_bytes) - int(float(headroom_gb) * 1e9) - fixed_idx_pad)
+    raw_toks = int(avail_total / ((kv_b_per_tok + idx_b_per_tok) * 1.02))
+    per_tensor_b_per_tok = nkv_card * 272
+    max_by_contig = int((int(largest_contig_bytes) * 0.90) / per_tensor_b_per_tok)
+    toks = min(raw_toks, max_by_contig)
+    if max_cap and int(max_cap) > 0:
+        toks = min(toks, int(max_cap))
+    ctx = (toks // int(chunk)) * int(chunk)
+    min_fit = ((min_ctx * (kv_b_per_tok + idx_b_per_tok)) + fixed_idx_pad) < int(free_bytes)
+    if ctx < min_ctx and min_fit:
+        return (min_ctx // int(chunk)) * int(chunk)
+    return max(int(chunk), ctx)
+
+
 class TPModel:
     def __init__(self, mc, sessions=1, max_ctx=4096, kv_fmt="bf16", chunk=1024, slots=None, counts=None, log=print):
         from flash_qsa import QSAAttention
@@ -734,6 +827,9 @@ class TPModel:
                 if "conv_pk" in lay:
                     g.conv_pk = lay["conv_pk"][0]
                 lay["mix"] = g
+                if (os.environ.get("PFL_GDN_FAST", "0") == "1" or os.environ.get("PFL_GDN_TURBO", "0") == "1") and ND in (1, 2):
+                    import fl_gdn_pf
+                    g._gdn_pf = fl_gdn_pf.build_gdn_pf(mc, g, sd, f"{p}.linear_attn.", cdir)
                 import fl_gdnq
                 if fl_gdnq.ENABLED:
                     lay["gq"] = fl_gdnq.GDNQ(g, mc)
@@ -787,6 +883,10 @@ class TPModel:
         else:
             self.head = mc.shard([head[c * hv:(c + 1) * hv].T for c in range(ND)], cache=CACHE_TP / "lm_head")
         self.embed = hf([PFX + "embed_tokens.weight"])[PFX + "embed_tokens.weight"]
+        self.embed_dev = (
+            mc.rep(self.embed.to(torch.bfloat16), ttnn.bfloat16, ttnn.ROW_MAJOR_LAYOUT)
+            if (os.environ.get("PFL_EMB_DEV", "0") == "1" and ND in (1, 2)) else None
+        )
         pl = C_.PLE_LAYERS[0]                                   # the PLE n-gram layer (index 1 for Flash-Next)
         self.ples = [HostPLE(pl) for _ in range(sessions)]
         psd = hf([f"{PFX}layers.{pl}.ple.key_proj.weight", f"{PFX}layers.{pl}.ple.value_proj.weight"])
@@ -853,6 +953,52 @@ class TPModel:
     def _dram(self):
         v = ttnn.get_memory_view(self.mc.mesh, ttnn.BufferType.DRAM)
         return v.num_banks * v.total_bytes_allocated_per_bank / 1e9
+
+    def alloc_long_kv(self, max_ctx="auto", chunk: int = 8192, headroom_gb: float = 3.0, max_cap: int = 0, steps_to_refresh=None):
+        """Allocate deferred LongBF8Backend stores, sizing context to fill remaining stable DRAM when max_ctx='auto'."""
+        v = ttnn.get_memory_view(self.mc.mesh, ttnn.BufferType.DRAM)
+        total_b = int(v.num_banks * v.total_bytes_per_bank)
+        used_before_b = int(v.num_banks * v.total_bytes_allocated_per_bank)
+        free_b = int(v.num_banks * v.total_bytes_free_per_bank)
+        contig_b = int(v.num_banks * v.largest_contiguous_bytes_free_per_bank)
+        qsa_layers = [lay["mix"] for lay in self.layers if lay["type"] != "linear_attention"]
+        auto_mode = (str(max_ctx).strip().lower() == "auto") or (int(max_ctx) <= 0)
+        if auto_mode:
+            ctx = compute_auto_max_ctx(
+                free_b, contig_b, len(qsa_layers), C_.NKV_CARD,
+                chunk=chunk, headroom_gb=headroom_gb, max_cap=max_cap,
+            )
+        else:
+            ctx = int(max_ctx)
+            assert ctx % chunk == 0, f"max_ctx={ctx} must be a multiple of chunk={chunk}"
+
+        self.max_ctx = ctx
+        self.cos_all, self.sin_all = compute_rope_freqs(C_.ROT_DIM, max(ctx, 4096) + 64, C_.ROPE_THETA)
+        rope_tab = (self.cos_all, self.sin_all)
+        for qsa in qsa_layers:
+            qsa.T = ctx
+            qsa.nb = ctx // C_.CR
+            qsa.rope_tab = rope_tab
+            lb = getattr(qsa, "_long_bf8", None)
+            if lb is not None:
+                lb.alloc_stores(ctx)
+                if not lb.has_idx_mod and qsa.kc is None:
+                    qsa.kc = ttnn.zeros([self.sessions, 1, qsa.nb + qsa.kpad, C_.IDXD], dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=self.mc.mesh)
+        for st in (steps_to_refresh or ()):
+            if st is not None:
+                st.rope_tab = rope_tab
+
+        dram_after = self._dram()
+        self.total_gb = dram_after
+        kv_alloc_gb = max(0.0, dram_after - (used_before_b / 1e9))
+        return {
+            "max_ctx": ctx,
+            "total_gb": total_b / 1e9,
+            "free_before_gb": free_b / 1e9,
+            "dram_after_gb": dram_after,
+            "kv_alloc_gb": kv_alloc_gb,
+            "headroom_gb": (total_b / 1e9) - dram_after,
+        }
 
     def _t(self, k, t0):
         self.tm[k] = self.tm.get(k, 0.0) + time.time() - t0

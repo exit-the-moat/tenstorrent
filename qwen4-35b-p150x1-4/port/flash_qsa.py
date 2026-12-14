@@ -430,7 +430,8 @@ class QSAAttention:
         self._host = host or ttnn.to_torch
         self.dev, self.sessions, self.T, self.kv_fmt = dev, sessions, max_ctx, kv_fmt
         self.rope_tab = rope_tab
-        assert chunk % 128 == 0 and max_ctx % chunk == 0, (max_ctx, chunk)   # the slab writer needs cache seq % chunk == 0
+        defer_kv = (max_ctx == 0) and (_os.environ.get("Q4_LONG_BF8", "0") == "1")
+        assert chunk % 128 == 0 and (defer_kv or max_ctx % chunk == 0), (max_ctx, chunk)   # the slab writer needs cache seq % chunk == 0
         self.chunk = chunk
         self.ckc = ckc
         self.mm = mm or ttnn.matmul
@@ -460,9 +461,9 @@ class QSAAttention:
         self._long_bf8 = None
         if _os.environ.get("Q4_LONG_BF8", "0") == "1":
             import fl_long_bf8_hooks
-            self._long_bf8 = fl_long_bf8_hooks.LongBF8Backend(self, dev, sessions, max_ctx, chunk)
+            self._long_bf8 = fl_long_bf8_hooks.LongBF8Backend(self, dev, sessions, max_ctx, chunk, defer_alloc=defer_kv)
             self.kv = None
-            self.kc = None if self._long_bf8.has_idx_mod else ttnn.zeros(
+            self.kc = None if (defer_kv or self._long_bf8.has_idx_mod) else ttnn.zeros(
                 [sessions, 1, self.nb + self.kpad, IDXD], dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=dev
             )
         else:
@@ -1174,7 +1175,7 @@ class QSAAttention:
                                                                       num_layers=1, cluster_axis=self.kv_axis)
 
     def decode_rows(self, x, session, steps, longs, after_row=None):
-        if self._long_bf8 is not None and all(longs):
+        if self._long_bf8 is not None:
             return self._long_bf8.decode_rows(x, session, steps, longs, after_row=after_row)
         if DENSE_SDPA and not all(longs):
             raise NotImplementedError("Q4_DENSE_SDPA: this path does not write the dense K/V caches yet")

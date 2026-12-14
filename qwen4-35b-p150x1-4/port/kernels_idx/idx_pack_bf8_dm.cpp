@@ -12,22 +12,50 @@
 #include "api/dataflow/dataflow_api.h"
 #include "api/dataflow/circular_buffer.h"
 
+
+template <uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load_impl(uint32_t p_pt, uint32_t pt_addr) {
+    constexpr auto pt_a = TensorAccessorArgs<OFF>();
+    const auto pt_acc = TensorAccessor(pt_a, pt_addr, PT_B);
+    noc_async_read(pt_acc.get_noc_addr(0), p_pt, PT_B);
+    return reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pt);
+}
+template <uint32_t U, uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load(uint32_t p_pt, uint32_t pt_addr) {
+    if constexpr (U == 1u) {
+        return _pt_load_impl<OFF, PT_B>(p_pt, pt_addr);
+    }
+    return nullptr;
+}
+
 void kernel_main() {
-    constexpr uint32_t NC = get_compile_time_arg_val(0);
+    constexpr uint32_t NC       = get_compile_time_arg_val(0);
+    constexpr uint32_t USE_PT   = get_compile_time_arg_val(1);
+    constexpr uint32_t PT_BYTES = get_compile_time_arg_val(2);
     constexpr uint32_t TB = 1088u;
     constexpr uint32_t PB = 4u * TB; // 4352 B = 4 bfloat8_b tiles = 32 blocks x 128 dims
 
-    constexpr auto src_a = TensorAccessorArgs<1>();
+    constexpr auto src_a = TensorAccessorArgs<3>();
     constexpr auto dst_a = TensorAccessorArgs<src_a.next_compile_time_args_offset()>();
 
     const uint32_t src_addr = get_common_arg_val<uint32_t>(0);
     const uint32_t dst_addr = get_common_arg_val<uint32_t>(1);
     const uint32_t n_pages  = get_common_arg_val<uint32_t>(2);
     const uint32_t page_off = get_common_arg_val<uint32_t>(3);
+    const uint32_t pt_addr  = (USE_PT == 1u) ? get_common_arg_val<uint32_t>(4) : 0u;
     const uint32_t cid      = get_arg_val<uint32_t>(0);
 
     const auto srcT = TensorAccessor(src_a, src_addr, TB);
     const auto dstT = TensorAccessor(dst_a, dst_addr, PB);
+
+    const volatile tt_l1_ptr uint32_t* pt_ptr = nullptr;
+    if constexpr (USE_PT == 1u) {
+        CircularBuffer c1(1);
+        c1.reserve_back(1);
+        pt_ptr = _pt_load<USE_PT, dst_a.next_compile_time_args_offset(), PT_BYTES>(c1.get_write_ptr(), pt_addr);
+        noc_async_read_barrier();
+        invalidate_l1_cache();
+    }
 
     CircularBuffer c0(0);
     c0.reserve_back(1);
@@ -40,7 +68,9 @@ void kernel_main() {
         noc_async_read(srcT.get_noc_addr(t0 + 2u), l1 + 2u * TB, TB);
         noc_async_read(srcT.get_noc_addr(t0 + 3u), l1 + 3u * TB, TB);
         noc_async_read_barrier();
-        noc_async_write(l1, dstT.get_noc_addr(page_off + p), PB);
+        const uint32_t log_pg = page_off + p;
+        const uint32_t phys_pg = (USE_PT == 1u) ? ((pt_ptr[log_pg >> 3] << 3) | (log_pg & 7u)) : log_pg;
+        noc_async_write(l1, dstT.get_noc_addr(phys_pg), PB);
         noc_async_write_barrier();
     }
 }

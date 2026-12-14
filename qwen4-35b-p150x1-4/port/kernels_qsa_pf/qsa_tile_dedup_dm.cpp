@@ -67,6 +67,22 @@ static inline void ht_probe_slow_t32(
     }
 }
 
+
+template <uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load_impl(uint32_t p_pt, uint32_t pt_addr) {
+    constexpr auto pt_a = TensorAccessorArgs<OFF>();
+    const auto pt_acc = TensorAccessor(pt_a, pt_addr, PT_B);
+    noc_async_read(pt_acc.get_noc_addr(0), p_pt, PT_B);
+    return reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(p_pt);
+}
+template <uint32_t U, uint32_t OFF, uint32_t PT_B>
+FORCE_INLINE const volatile tt_l1_ptr uint32_t* _pt_load(uint32_t p_pt, uint32_t pt_addr) {
+    if constexpr (U == 1u) {
+        return _pt_load_impl<OFF, PT_B>(p_pt, pt_addr);
+    }
+    return nullptr;
+}
+
 void kernel_main() {
     constexpr uint32_t MODE_TILE32 = get_compile_time_arg_val(0);
     constexpr uint32_t TOPB        = get_compile_time_arg_val(1);  // 512
@@ -74,7 +90,10 @@ void kernel_main() {
     constexpr uint32_t CB_HT       = get_compile_time_arg_val(3);  // 164 KB: ht[32768](128K) + ht_used[16448](32.9K)
     constexpr uint32_t CB_U        = get_compile_time_arg_val(4);  // blk4: 132 KB; tile32: 580 KB
     constexpr uint32_t CB_IO       = get_compile_time_arg_val(5);  // 72 KB: tb_tile[64 KB] + meta_ring[4 KB] + cnt[64 B]
-    constexpr auto tb_a   = TensorAccessorArgs<6>();
+    constexpr uint32_t USE_PT      = get_compile_time_arg_val(6);
+    constexpr uint32_t PT_BYTES    = get_compile_time_arg_val(7);
+    constexpr uint32_t CB_PT       = get_compile_time_arg_val(8);
+    constexpr auto tb_a   = TensorAccessorArgs<9>();
     constexpr auto meta_a = TensorAccessorArgs<tb_a.next_compile_time_args_offset()>();
     constexpr auto cnt_a  = TensorAccessorArgs<meta_a.next_compile_time_args_offset()>();
 
@@ -83,6 +102,7 @@ void kernel_main() {
     const uint32_t cnt_addr  = get_common_arg_val<uint32_t>(2);
     const uint32_t start_tok = get_common_arg_val<uint32_t>(3);
     const uint32_t G_tiles   = get_common_arg_val<uint32_t>(4);
+    const uint32_t pt_addr   = (USE_PT == 1u) ? get_common_arg_val<uint32_t>(5) : 0u;
 
     const uint32_t wid       = get_arg_val<uint32_t>(0);
     const uint32_t n_workers = get_arg_val<uint32_t>(1);
@@ -113,6 +133,13 @@ void kernel_main() {
     const uint32_t tb_buf   = io_base;
     const uint32_t meta_out = io_base + 65536u;
     const uint32_t cnt_out  = io_base + 65536u + 4096u;
+
+    const volatile tt_l1_ptr uint32_t* pt_ptr = nullptr;
+    if constexpr (USE_PT == 1u) {
+        pt_ptr = _pt_load<USE_PT, cnt_a.next_compile_time_args_offset(), PT_BYTES>(get_write_ptr(CB_PT), pt_addr);
+        noc_async_read_barrier();
+        invalidate_l1_cache();
+    }
 
     uint32_t prev_n_u = 0;
 
@@ -256,8 +283,10 @@ void kernel_main() {
                     volatile tt_l1_ptr uint32_t* mp = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(slot_addr);
                     const uint32_t base_i = c << 5;
                     for (uint32_t k = 0; k < 32u; ++k) {
-                        mp[k]       = u_ids[base_i + k];
-                        mp[32u + k] = u_masks[base_i + k];
+                        const uint32_t uidx = base_i + k;
+                        const uint32_t lb = u_ids[uidx];
+                        mp[k]       = (USE_PT == 1u && uidx < n_u) ? ((pt_ptr[lb >> 8] << 8) | (lb & 255u)) : lb;
+                        mp[32u + k] = u_masks[uidx];
                     }
                     noc_async_write(slot_addr, meta_acc.get_noc_addr(meta_page_base + c), 256u);
                 }
@@ -278,10 +307,11 @@ void kernel_main() {
                     const uint32_t slot_addr = meta_out + ci * 192u;
                     volatile tt_l1_ptr uint32_t* mp = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(slot_addr);
                     const uint32_t base_p = c << 2;
-                    mp[0] = u_ids[base_p + 0u];
-                    mp[1] = u_ids[base_p + 1u];
-                    mp[2] = u_ids[base_p + 2u];
-                    mp[3] = u_ids[base_p + 3u];
+                    for (uint32_t k = 0; k < 4u; ++k) {
+                        const uint32_t uidx = base_p + k;
+                        const uint32_t lp = u_ids[uidx];
+                        mp[k] = (USE_PT == 1u && uidx < n_u) ? ((pt_ptr[lp >> 5] << 5) | (lp & 31u)) : lp;
+                    }
                     for (uint32_t k = 4u; k < 16u; ++k) mp[k] = 0u;
                     const uint32_t* sm = u_masks + (base_p << 3);
                     for (uint32_t k = 0; k < 32u; ++k) {

@@ -69,6 +69,17 @@ def _load_mod(name, override=None, optional=False):
         ) from e
 
 
+def set_model_page_table(mdl, logical_to_phys):
+    """Update shared persistent KV + indexer page table on device before prefill/decode."""
+    for lay in getattr(mdl, "layers", ()):
+        if lay.get("type") == "full_attention":
+            lb = getattr(lay["mix"], "_long_bf8", None)
+            if lb is not None and getattr(lb, "page_table_dev", None) is not None:
+                lb.kv_mod.set_page_table(lb.dev, logical_to_phys, page_table=lb.page_table_dev)
+                return lb.page_table_dev
+    return None
+
+
 def prepare_model_step(mdl, positions, R=None):
     """Update shared persistent LongKVGatherScratch (pos_dev, curpos_dev), IdxTurbo vlen_dev,
     AND LongStepViews (cos256/sin256/cos128/sin128/bcs_rm) ONCE per step outside trace.
@@ -136,6 +147,7 @@ class LongBF8Backend:
         idx_mod=None,
         pf_mod=None,
         layout=None,
+        defer_alloc=False,
     ):
         self.qsa = qsa
         self.dev = dev
@@ -152,21 +164,18 @@ class LongBF8Backend:
         self.idx_mod = _load_mod("fl_qsa_idx_turbo", idx_mod, optional=True) if want_idx else None
         self.has_idx_mod = self.idx_mod is not None
 
-        # Pillar 1 & 3 (Card 0 + Card 2): ONE shared zero-copy blk4 bfloat8_b 1M KV store (5.35 GiB/card @ 1M TP2)
-        self.kv_store = self.kv_mod.LongKVStoreBF8(
-            dev, max_ctx=self.max_ctx, nkv=qsa.nkv, hd=256, max_r=8, layout=self.layout
-        )
-        qsa._sbf8_ext_kv = (self.kv_store.k, self.kv_store.v, (self.layout == "tile32"))
-
-        # Pillar 2 (Card 1): Compact bfloat8_b 1M k_idx store (340 MiB/card across 10L @ 1M!)
         if self.has_idx_mod:
-            self.idx_store = self.idx_mod.IdxStoreBF8(dev, max_tokens=self.max_ctx + self.chunk, alloc_tail=False)
             # Cache ROW_MAJOR ikn [1, 1, 1, 128] (256 B) for 1-op qsa_idx_ring_pack_dm!
             ikn_t = ttnn.reshape(qsa.ikn, (1, 1, 1, 128))
             self.ikn_rm = ttnn.to_layout(ikn_t, ttnn.ROW_MAJOR_LAYOUT, memory_config=ttnn.DRAM_MEMORY_CONFIG)
         else:
-            self.idx_store = None
             self.ikn_rm = None
+
+        self.kv_store = None
+        self.idx_store = None
+        qsa._sbf8_ext_kv = None
+        if not defer_alloc:
+            self.alloc_stores(self.max_ctx)
 
         self.sdpa_fid = os.environ.get("Q4_LONG_BF8_FID", "HiFi2")
         self.idx_dec_fid = os.environ.get("Q4_LONG_IDX_DEC_FID", "HiFi2")
@@ -272,8 +281,30 @@ class LongBF8Backend:
         self.score_nb_override = min(nb_cap, nb_max)
         return self.score_nb_override
 
+    def alloc_stores(self, max_ctx: int):
+        """Allocate (or reallocate) KV + indexer DRAM stores for target max_ctx."""
+        self.max_ctx = int(max_ctx)
+        use_paged = (self.layout == "blk4") and (os.environ.get("Q4_PAGED_LONG", "1") == "1")
+        if use_paged and hasattr(self.kv_mod, "get_shared_page_table"):
+            self.page_table_dev = self.kv_mod.get_shared_page_table(self.dev, (self.max_ctx + self.chunk) // 1024 + 16)
+        else:
+            self.page_table_dev = None
+        self.kv_store = self.kv_mod.LongKVStoreBF8(
+            self.dev, max_ctx=self.max_ctx, nkv=self.qsa.nkv, hd=256, max_r=8, layout=self.layout,
+            page_table_dev=self.page_table_dev,
+        )
+        self.qsa._sbf8_ext_kv = (self.kv_store.k, self.kv_store.v, (self.layout == "tile32"))
+        self.qsa._sbf8_ext_pt = self.page_table_dev
+        if self.has_idx_mod:
+            self.idx_store = self.idx_mod.IdxStoreBF8(
+                self.dev, max_tokens=self.max_ctx + self.chunk, alloc_tail=False,
+                page_table_dev=self.page_table_dev,
+            )
+        else:
+            self.idx_store = None
+
     def reset(self, session=None):
-        if hasattr(self.kv_store, "reset"):
+        if self.kv_store is not None and hasattr(self.kv_store, "reset"):
             self.kv_store.reset(session)
         if self.idx_store is not None and hasattr(self.idx_store, "reset"):
             self.idx_store.reset()
@@ -296,7 +327,7 @@ class LongBF8Backend:
             return out
 
         import fl_qsa_turbo
-        if start + S <= dmax:
+        if start == 0 and start + S <= dmax:
             return fl_qsa_turbo.prefill_turbo(qsa, x, session, start, valid, cos, sin)
         return fl_qsa_turbo.prefill_turbo_sparse(qsa, x, session, start, valid, cos, sin)
 
