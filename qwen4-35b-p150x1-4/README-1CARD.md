@@ -84,7 +84,6 @@ podman run -it --rm --name qwen4-1card \
   --user root \
   --network host \
   --ipc host \
-  --shm-size 16g \
   --ulimit memlock=-1:-1 \
   --security-opt=label=disable \
   --device /dev/tenstorrent/0:/dev/tenstorrent/0 \
