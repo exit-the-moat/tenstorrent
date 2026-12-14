@@ -49,7 +49,7 @@ void kernel_main() {
                 co.wait_front(NO);
                 chm.reserve_back(4);
                 pack_reconfig_data_format(cb_hm);
-                add_init(cb_o, cb_o, FUSE_INJ > 2);
+                add_tiles_init(cb_o, cb_o, FUSE_INJ > 2);
                 tile_regs_acquire();
                 for (uint32_t p = 0; p < FUSE_INJ; p += 2) {
                     for (uint32_t k = 0; k < 4; k++) add_tiles(cb_o, cb_o, p * 4 + k, (p + 1) * 4 + k, k);

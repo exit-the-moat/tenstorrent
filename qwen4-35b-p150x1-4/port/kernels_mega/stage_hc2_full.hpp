@@ -464,7 +464,7 @@ FORCE_INLINE void run_worker_compute(uint32_t rta_base) {
                 co.wait_front(NO);
                 chm.reserve_back(4);
                 pack_reconfig_data_format(cb_hm);
-                add_init(cb_o, cb_o, FUSE_INJ > 2);
+                add_tiles_init(cb_o, cb_o, FUSE_INJ > 2);
                 tile_regs_acquire();
                 for (uint32_t p = 0; p < FUSE_INJ; p += 2) {
                     for (uint32_t k = 0; k < 4; k++) add_tiles(cb_o, cb_o, p * 4 + k, (p + 1) * 4 + k, k);
@@ -1001,7 +1001,7 @@ ALWI void rsqrt_row01_tile(uint32_t idst) {
         DST_SYNC_MODE,
         DST_ACCUM_MODE,
         calculate_rsqrt,
-        (APPROX, 2, DST_ACCUM_MODE, false),
+        (APPROX, 2, DST_ACCUM_MODE, false, false),
         idst,
         VectorMode::R));
 }
@@ -1011,7 +1011,7 @@ ALWI void mul_unary_row01_tile(uint32_t idst, uint32_t param1) {
         DST_SYNC_MODE,
         DST_ACCUM_MODE,
         calculate_binop_with_scalar,
-        (APPROX, MUL_UNARY, 2, DST_ACCUM_MODE),
+        (APPROX, MUL_UNARY, 2),
         idst,
         VectorMode::R,
         param1));
@@ -1022,7 +1022,7 @@ ALWI void add_unary_row01_tile(uint32_t idst, uint32_t param1) {
         DST_SYNC_MODE,
         DST_ACCUM_MODE,
         calculate_binop_with_scalar,
-        (APPROX, ADD_UNARY, 2, DST_ACCUM_MODE),
+        (APPROX, ADD_UNARY, 2),
         idst,
         VectorMode::R,
         param1));

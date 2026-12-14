@@ -16,8 +16,46 @@ import numpy as np
 import torch
 import ttnn
 
-from models.experimental.gated_attention_gated_deltanet.tt.ttnn_gated_attention import (apply_rotary_pos_emb_ttnn,
-    register_partial_rope, _PARTIAL_ROPE_P)
+import models.experimental.gated_attention_gated_deltanet.tt.ttnn_gated_attention as _ga
+try:
+    from models.experimental.gated_attention_gated_deltanet.tt.ttnn_gated_attention import (
+        apply_rotary_pos_emb_ttnn, register_partial_rope, _PARTIAL_ROPE_P)
+except ImportError:
+    _PARTIAL_ROPE_P = {}
+
+    def register_partial_rope(device, head_dim, rotary_dim):
+        half = rotary_dim // 2
+        p = torch.zeros(head_dim, head_dim)
+        for i in range(half):
+            p[i + half, i] = -1.0
+            p[i, i + half] = 1.0
+        _PARTIAL_ROPE_P[head_dim] = (
+            ttnn.from_torch(
+                p.reshape(1, 1, head_dim, head_dim).to(torch.bfloat16),
+                dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=device,
+            ),
+            ttnn.init_device_compute_kernel_config(
+                device.arch(), math_fidelity=ttnn.MathFidelity.HiFi4,
+                fp32_dest_acc_en=True, packer_l1_acc=False,
+            ),
+        )
+
+    _orig_apply_rope = _ga.apply_rotary_pos_emb_ttnn
+
+    def apply_rotary_pos_emb_ttnn(q, k, cos, sin):
+        if cos.shape[-1] == q.shape[-1] and q.shape[-1] in _PARTIAL_ROPE_P:
+            if len(cos.shape) < 4:
+                cos = ttnn.unsqueeze(cos, 1)
+                sin = ttnn.unsqueeze(sin, 1)
+            p, ckc = _PARTIAL_ROPE_P[q.shape[-1]]
+            q_embed = ttnn.add(ttnn.multiply(q, cos), ttnn.multiply(ttnn.matmul(q, p, compute_kernel_config=ckc), sin))
+            k_embed = ttnn.add(ttnn.multiply(k, cos), ttnn.multiply(ttnn.matmul(k, p, compute_kernel_config=ckc), sin))
+            return q_embed, k_embed
+        return _orig_apply_rope(q, k, cos, sin)
+
+    _ga._PARTIAL_ROPE_P = _PARTIAL_ROPE_P
+    _ga.register_partial_rope = register_partial_rope
+    _ga.apply_rotary_pos_emb_ttnn = apply_rotary_pos_emb_ttnn
 
 from flash_cfg import NH, NKV, HD, IDXH, IDXD
 from flash_cfg import TOPB, CR            # top blocks (indexer budget / compress ratio), tokens per block
@@ -693,9 +731,14 @@ class QSAAttention:
             slab = ttnn.to_layout(ttnn.concat([vg, kg], dim=-1), ttnn.ROW_MAJOR_LAYOUT)        # [1,1,S,512]
             if self.kv_fmt != "bf16":
                 slab = ttnn.typecast(slab, self.kvdt)
-            ttnn.experimental.deepseek_prefill.update_padded_kv_cache(
-                self.kv, slab, slot_idx=session, layer_idx=g, num_layers=self.nkv, kv_actual_global=start,
-                cluster_axis=self.kv_axis, valid_global=valid_end)
+            try:
+                ttnn.experimental.deepseek_prefill.update_padded_kv_cache(
+                    self.kv, slab, slot_idx=session, layer_idx=g, num_layers=self.nkv, kv_actual_global=start,
+                    cluster_axis=self.kv_axis, valid_global=valid_end)
+            except TypeError:
+                ttnn.experimental.deepseek_prefill.update_padded_kv_cache(
+                    self.kv, slab, slot_idx=session, layer_idx=g, num_layers=self.nkv, kv_actual_global=start,
+                    cluster_axis=self.kv_axis)
 
     def _indices_host(self, positions, blocks=None):
         """positions: query positions; blocks: [S, 512] selected block ids (long contexts) -> [1,1,S,TOPK] uint32.

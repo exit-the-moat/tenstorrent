@@ -76,7 +76,7 @@ inline void sum_sq_4(uint32_t cb_in, uint32_t cb_ones, uint32_t cb_sq, uint32_t 
     CircularBuffer csq(cb_sq), cdst(cb_dst);
     csq.reserve_back(4);
     reconfig_data_format(cb_in, cb_in);
-    mul_init(cb_in, cb_in, false);
+    mul_tiles_init(cb_in, cb_in, false);
     tile_regs_acquire();
     for (uint32_t k = 0; k < 4; k++) mul_tiles(cb_in, cb_in, k, k, k);
     tile_regs_commit();
@@ -121,11 +121,11 @@ void kernel_main() {
     pack_reconfig_data_format(cb_tmp);
     for (uint32_t k = 0; k < 4; k++) {
         tile_regs_acquire();
-        mul_init(cb_sc1, cb_sc1, false);
+        mul_tiles_init(cb_sc1, cb_sc1, false);
         mul_tiles(cb_sc1, cb_sc1, 0, 1, 2);
-        mul_init(cb_pk, cb_gk, false);
+        mul_tiles_init(cb_pk, cb_gk, false);
         mul_tiles(cb_pk, cb_gk, k, k, 0);
-        mul_init(cb_hr, cb_gq, false);
+        mul_tiles_init(cb_hr, cb_gq, false);
         mul_tiles(cb_hr, cb_gq, k, k, 1);
         PLE_MUL(0, 1, 0);
         PLE_MUL(0, 2, 0);

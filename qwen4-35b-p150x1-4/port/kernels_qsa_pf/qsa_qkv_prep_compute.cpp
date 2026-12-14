@@ -43,7 +43,7 @@ FORCE_INLINE void norm_rope_head(
     cin.wait_front(DT);
     csq.reserve_back(DT);
     reconfig_data_format(cb_in, cb_in);
-    mul_init(cb_in, cb_in);
+    mul_tiles_init(cb_in, cb_in);
     pack_reconfig_data_format(cb_sq);
     tile_regs_acquire();
     for (uint32_t d = 0; d < DT; d++) mul_tiles(cb_in, cb_in, d, d, d);
@@ -74,7 +74,7 @@ FORCE_INLINE void norm_rope_head(
     cr.wait_front(1);
     csq.reserve_back(DT);
     reconfig_data_format(cb_in, cb_r);
-    mul_init(cb_in, cb_r);
+    mul_tiles_init(cb_in, cb_r);
     tile_regs_acquire();
     for (uint32_t d = 0; d < DT; d++) mul_tiles(cb_in, cb_r, d, 0, d);
     tile_regs_commit();
@@ -90,7 +90,7 @@ FORCE_INLINE void norm_rope_head(
     cout.reserve_back(DT);
     if constexpr (ALSO_KB16) cb_reserve_back(cb_kb16, DT);
     reconfig_data_format(cb_sq, cb_w);
-    mul_init(cb_sq, cb_w);
+    mul_tiles_init(cb_sq, cb_w);
     tile_regs_acquire();
     for (uint32_t d = 0; d < DT; d++) mul_tiles(cb_sq, cb_w, d, d, d);
     tile_regs_commit();
@@ -109,7 +109,7 @@ FORCE_INLINE void norm_rope_head(
 
     crot.wait_front(2);
     ctmp.reserve_back(4);
-    mul_init(cb_rot, cb_cs);
+    mul_tiles_init(cb_rot, cb_cs);
     pack_reconfig_data_format(cb_tmp4);
     tile_regs_acquire();
     mul_tiles(cb_rot, cb_cs, 0, 0, 0);
@@ -125,9 +125,9 @@ FORCE_INLINE void norm_rope_head(
 
     ctmp.wait_front(4);
     tile_regs_acquire();
-    sub_init(cb_tmp4, cb_tmp4);
+    sub_tiles_init(cb_tmp4, cb_tmp4);
     sub_tiles(cb_tmp4, cb_tmp4, 0, 1, 0);
-    add_init(cb_tmp4, cb_tmp4);
+    add_tiles_init(cb_tmp4, cb_tmp4);
     add_tiles(cb_tmp4, cb_tmp4, 2, 3, 1);
     tile_regs_commit();
     tile_regs_wait();
@@ -179,7 +179,7 @@ void kernel_main() {
             cout8.reserve_back(8);
             cvb16.reserve_back(8);
             reconfig_data_format_srca(cb_in8);
-            copy_init(cb_in8);
+            copy_tile_init(cb_in8);
             tile_regs_acquire();
             for (uint32_t d = 0; d < 8; d++) copy_tile(cb_in8, d, d);
             tile_regs_commit();

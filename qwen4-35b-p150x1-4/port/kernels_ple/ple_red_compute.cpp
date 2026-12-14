@@ -74,8 +74,8 @@ constexpr uint32_t cb_ro2 = 3;  // 1 bf16
 constexpr uint32_t cb_ro  = 4;  // 1 fp32
 constexpr uint32_t cb_mpv = 5;  // 1 fp32 (local saved mean_pv2)
 
-#define PLE_RSQRT_R(IDX) MATH((SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_rsqrt, (false, false, 2), IDX, VectorMode::R)))
-#define PLE_SQRT_R(IDX)  MATH((SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_sqrt, (false, 2), IDX, VectorMode::R)))
+#define PLE_RSQRT_R(IDX) MATH((SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_rsqrt, (false, 2, false, false, false), IDX, VectorMode::R)))
+#define PLE_SQRT_R(IDX)  MATH((SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_sqrt, (false, 2, false, false, false), IDX, VectorMode::R)))
 #define PLE_SIG_R(IDX)   MATH((SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_sigmoid, (false, DST_ACCUM_MODE, 2), IDX, VectorMode::R)))
 
 void kernel_main() {
@@ -128,7 +128,7 @@ void kernel_main() {
     sigmoid_tile_init();
     PLE_SIG_R(0);                          // DST[0] col 0 = gsig
     reconfig_data_format_srca(cb_mpv);
-    copy_init(cb_mpv);
+    copy_tile_init(cb_mpv);
     copy_tile(cb_mpv, 0, 1);               // DST[1] col 0 = mean_pv2 (fp32 unpack_to_dest!)
     MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::ple_prep_gvn_denom, 0, VectorMode::RC_custom, EPS_BITS)));
     rsqrt_tile_init();

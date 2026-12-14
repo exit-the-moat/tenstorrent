@@ -19,10 +19,10 @@ void kernel_main() {
     for (uint32_t q = 0; q < nj; q++) {
         c0.wait_front(K);
         tile_regs_acquire();
-        copy_init(0);
+        copy_tile_init(0);
         copy_tile(0, 0, 0);
         for (uint32_t k = 1; k < K; k++) {
-            copy_init(0);
+            copy_tile_init(0);
             copy_tile(0, k, 1);
             add_binary_tile_init();
             add_binary_tile(0, 1, 0);

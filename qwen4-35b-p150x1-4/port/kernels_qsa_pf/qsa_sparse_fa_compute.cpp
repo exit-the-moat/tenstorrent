@@ -94,7 +94,7 @@ void kernel_main() {
                     matmul_block(cb_q, cb_k, q_base + d, d * SK_T, 0, 1, SK_T, 1, DHT);
                 }
                 reconfig_data_format(cb_zero, cb_mask);
-                add_init(cb_zero, cb_mask, true /*acc_to_dest*/);
+                add_tiles_init(cb_zero, cb_mask, true /*acc_to_dest*/);
                 for (uint32_t kt = 0; kt < SK_T; ++kt) {
                     add_tiles(cb_zero, cb_mask, 0, kt, kt);
                 }
@@ -142,7 +142,7 @@ void kernel_main() {
                 cb_wait_front(cb_alpha, NH_G);
                 cb_reserve_back(cb_m_new, NH_G);
                 reconfig_data_format_srca(cb_m_old);
-                copy_init(cb_m_old);
+                copy_tile_init(cb_m_old);
                 binary_max_tile_init();
                 pack_reconfig_data_format(cb_m_new);
                 for (uint32_t h = 0; h < NH_G; ++h) {
@@ -165,7 +165,7 @@ void kernel_main() {
             cb_wait_front(cb_m_new, NH_G);
             cb_reserve_back(cb_p, NH_G * SK_T);
             reconfig_data_format(cb_s, cb_m_new);
-            sub_bcast_cols_init(cb_s, cb_m_new);
+            sub_bcast_cols_init_short(cb_s, cb_m_new);
             if constexpr (EXP_APRX == 1) {
                 exp_tile_init<true, 0x3F800000, InputClamping::ClampToNegative>();
             } else {
@@ -202,7 +202,7 @@ void kernel_main() {
             if (!is_first) {
                 cb_reserve_back(cb_alpha, NH_G);
                 reconfig_data_format(cb_m_old, cb_m_new);
-                sub_init(cb_m_old, cb_m_new);
+                sub_tiles_init(cb_m_old, cb_m_new);
                 exp_tile_init<false, 0x3F800000, InputClamping::ClampToNegative>();
                 PACK((llk_pack_relu_config(ReluConfig::zero())));
                 pack_reconfig_data_format(cb_alpha);
@@ -242,7 +242,7 @@ void kernel_main() {
                 cb_wait_front(cb_alpha, NH_G);
                 cb_wait_front(cb_l_old, NH_G);
                 reconfig_data_format(cb_l_old, cb_alpha);
-                mul_init(cb_l_old, cb_alpha);
+                mul_tiles_init(cb_l_old, cb_alpha);
                 PACK((llk_pack_reconfig_l1_acc(1)));
                 for (uint32_t h = 0; h < NH_G; ++h) {
                     tile_regs_acquire();
@@ -288,7 +288,7 @@ void kernel_main() {
                 // Pass 1: O_old *= alpha (hoisted mul_bcast_cols_init ONCE for all 64 tiles!)
                 cb_wait_front(cb_o, NH_G * DHT);
                 reconfig_data_format(cb_o, cb_alpha);
-                mul_bcast_cols_init(cb_o, cb_alpha);
+                mul_bcast_cols_init_short(cb_o, cb_alpha);
                 for (uint32_t h = 0; h < NH_G; ++h) {
                     for (uint32_t dh = 0; dh < 2u; ++dh) {
                         tile_regs_acquire();
@@ -345,7 +345,7 @@ void kernel_main() {
         cb_wait_front(cb_l_old, NH_G);
         cb_reserve_back(cb_alpha, NH_G);
         reconfig_data_format_srca(cb_l_old);
-        copy_init(cb_l_old);
+        copy_tile_init(cb_l_old);
         recip_tile_init();
         pack_reconfig_data_format(cb_alpha);
         for (uint32_t h = 0; h < NH_G; ++h) {
@@ -363,7 +363,7 @@ void kernel_main() {
         cb_wait_front(cb_alpha, NH_G);
         cb_wait_front(cb_o, NH_G * DHT);
         reconfig_data_format(cb_o, cb_alpha);
-        mul_bcast_cols_init(cb_o, cb_alpha);
+        mul_bcast_cols_init_short(cb_o, cb_alpha);
         pack_reconfig_data_format(cb_out);
 
         for (uint32_t h = 0; h < NH_G; ++h) {

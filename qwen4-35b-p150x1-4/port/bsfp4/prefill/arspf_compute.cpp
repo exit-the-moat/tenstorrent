@@ -64,7 +64,7 @@ inline void split01() { MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu
 
 inline void cp(uint32_t cb, uint32_t i, uint32_t dst) {
     reconfig_data_format_srca(cb);
-    copy_init(cb);
+    copy_tile_init(cb);
     copy_tile(cb, i, dst);
 }
 

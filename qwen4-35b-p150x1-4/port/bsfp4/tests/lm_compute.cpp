@@ -44,7 +44,7 @@ void kernel_main() {
     constexpr uint32_t MODE = get_compile_time_arg_val(0), MADB = get_compile_time_arg_val(1), STB = get_compile_time_arg_val(2);
     constexpr uint32_t MISC = get_compile_time_arg_val(3), VD = get_compile_time_arg_val(4);
     compute_kernel_hw_startup(0, 16);
-    copy_init(0);
+    copy_tile_init(0);
     UNPACK((cfg_reg_rmw_tensix<UNP0_FORCED_SHARED_EXP_shared_exp_RMW>(128)));
     UNPACK((cfg_reg_rmw_tensix<THCON_SEC0_REG2_Force_shared_exp_RMW>(1)));
     UNPACK((TTI_STALLWAIT(p_stall::STALL_UNPACK, p_stall::TRISC_CFG)));

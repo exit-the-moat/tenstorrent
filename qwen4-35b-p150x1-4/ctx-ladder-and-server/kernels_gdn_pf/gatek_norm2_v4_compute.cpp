@@ -43,7 +43,7 @@ void kernel_main() {
         co.wait_front(nt);
         csq.reserve_back(nt);
         if constexpr (!O_IS_BF16) reconfig_data_format(cb_o, cb_o);
-        mul_init(cb_o, cb_o);
+        mul_tiles_init(cb_o, cb_o);
         pack_reconfig_data_format(cb_sq);
         tile_regs_acquire();
         for (uint32_t d = 0; d < nt; d++) mul_tiles(cb_o, cb_o, d, d, d);
@@ -80,7 +80,7 @@ void kernel_main() {
         cr.wait_front(nb);
         csq.reserve_back(nt);
         if constexpr (!O_IS_BF16) reconfig_data_format(cb_o, cb_r);
-        mul_init(cb_o, cb_r);
+        mul_tiles_init(cb_o, cb_r);
         tile_regs_acquire();
         for (uint32_t b = 0; b < nb; b++) {
             for (uint32_t d = 0; d < DT; d++) mul_tiles(cb_o, cb_r, b * DT + d, b, b * DT + d);
@@ -97,7 +97,7 @@ void kernel_main() {
         csq.wait_front(nt);
         cn.reserve_back(nt);
         if constexpr (!O_IS_BF16) reconfig_data_format(cb_sq, cb_w);
-        mul_init(cb_sq, cb_w);
+        mul_tiles_init(cb_sq, cb_w);
         tile_regs_acquire();
         for (uint32_t b = 0; b < nb; b++) {
             for (uint32_t d = 0; d < DT; d++) mul_tiles(cb_sq, cb_w, b * DT + d, d, b * DT + d);
@@ -113,7 +113,7 @@ void kernel_main() {
         cz.wait_front(nt);
         cg.reserve_back(nt);
         if constexpr (Z_IS_BF8) reconfig_data_format_srca(cb_z);
-        copy_init(cb_z);
+        copy_tile_init(cb_z);
         tile_regs_acquire();
         for (uint32_t d = 0; d < nt; d++) copy_tile(cb_z, d, d);
 #ifdef GATEK_SIGMOID
@@ -135,7 +135,7 @@ void kernel_main() {
         cg.wait_front(nt);
         cout.reserve_back(nt);
         if constexpr (Z_IS_BF8) reconfig_data_format_srca(cb_n);
-        mul_init(cb_n, cb_g);
+        mul_tiles_init(cb_n, cb_g);
         pack_reconfig_data_format(cb_out);
         tile_regs_acquire();
         for (uint32_t d = 0; d < nt; d++) mul_tiles(cb_n, cb_g, d, d, d);

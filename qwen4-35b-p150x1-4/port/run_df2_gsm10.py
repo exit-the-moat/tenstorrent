@@ -42,18 +42,31 @@ from df2_engine import DF2SpecEngine
 from tokenizers import Tokenizer
 
 PROMPTS = os.environ.get("PROMPTS", "/w/prompts_gsm60_q4.json")
-SEL = [int(x) for x in os.environ.get("SEL", "0,1,2,3,4,5,6,7,8,9").split(",")]
+_n_arg = None
+for _i, _a in enumerate(sys.argv[1:]):
+    if _a == "--n" and _i + 2 < len(sys.argv):
+        _n_arg = int(sys.argv[_i + 2])
+    elif _a.startswith("--n="):
+        _n_arg = int(_a.split("=", 1)[1])
+if _n_arg is not None:
+    SEL = list(range(_n_arg))
+else:
+    SEL = [int(x) for x in os.environ.get("SEL", "0,1,2,3,4,5,6,7,8,9").split(",")]
 MAX_NEW = int(os.environ.get("MAX_NEW", "512"))
 MAXC = int(os.environ.get("DF2_MAXC", "768"))
 DHEAD = os.environ.get("DF2_DRAFT_HEAD", "bf4")
-OUT = os.environ.get("OUT", "/out/df2_merge_gsm10_bf4.json")
+_OUT_ROOT = os.environ.get("Q4_CACHE_DIR", "/out")
+OUT = os.environ.get("OUT", f"{_OUT_ROOT}/df2_merge_gsm10_bf4.json")
 
 def extract_num(text):
     m = re.findall(r"-?\d[\d,]*(?:\.\d+)?", text.replace(",", ""))
     return m[-1] if m else None
 
 def main():
-    tok = Tokenizer.from_file("/w/ref/tok/tokenizer.json")
+    tok_p = os.environ.get("TOK") or os.path.join(C_.MD, "tokenizer-compat", "tokenizer.json")
+    if not os.path.isfile(tok_p):
+        tok_p = "/w/ref/tok/tokenizer.json"
+    tok = Tokenizer.from_file(tok_p)
     all_p = json.load(open(PROMPTS))
     mc = ft.MeshCtx(trace_mb=int(os.environ.get("TRACE_MB", "768")))
     runs = []

@@ -15,7 +15,8 @@ import fl_bsfp4                      # sets sys.path for the bsfp4 wrapper and g
 from fl_bsfp4 import B, RM
 # convert_bsfp4 is imported lazily in _prepare (base runs do not touch it)
 
-CACHE = Path(os.environ.get("Q4_GQB_CACHE", "/out/ttcache_gqb"))
+_OUT_ROOT = os.environ.get("Q4_CACHE_DIR", "/out")
+CACHE = Path(os.environ.get("Q4_GQB_CACHE", f"{_OUT_ROOT}/ttcache_gqb"))
 _COUNT = {}
 _PRINTED = [False]
 _PRINTED_OUT0 = [False]

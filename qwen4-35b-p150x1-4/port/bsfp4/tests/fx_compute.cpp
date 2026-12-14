@@ -8,7 +8,7 @@ void kernel_main() {
     constexpr uint32_t N = get_compile_time_arg_val(0);
     constexpr uint32_t FORCE = get_compile_time_arg_val(1);
     compute_kernel_hw_startup(0, 16);
-    copy_init(0);
+    copy_tile_init(0);
     if constexpr (FORCE) {
         UNPACK((cfg_reg_rmw_tensix<THCON_SEC0_REG2_Force_shared_exp_RMW>(1)));
         UNPACK((cfg_reg_rmw_tensix<UNP0_FORCED_SHARED_EXP_shared_exp_RMW>(128)));

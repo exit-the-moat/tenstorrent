@@ -51,7 +51,7 @@ void kernel_main() {
         CircularBuffer cd(dst_cb);
         cd.reserve_back(4 * W);
         reconfig_data_format_srca(src_cb);
-        mul_init(src_cb, cb_w);
+        mul_tiles_init(src_cb, cb_w);
         for (uint32_t k = 0; k < ntaps; k += 2) {
             const uint32_t kk = (k + 1 < ntaps) ? 2 : 1;
             tile_regs_acquire();
@@ -181,7 +181,7 @@ void kernel_main() {
                     // Pure FPU sq = silu * silu -> sum_rows(sq @ ones) -> rsqrt -> FPU mul_tiles(silu, r)!
                     csil.wait_front(W);
                     ccp.reserve_back(W);
-                    mul_init(cb_silu, cb_silu);
+                    mul_tiles_init(cb_silu, cb_silu);
                     tile_regs_acquire();
                     for (uint32_t j = 0; j < W; j++) mul_tiles(cb_silu, cb_silu, j, j, j);
                     tile_regs_commit();
@@ -212,7 +212,7 @@ void kernel_main() {
 
                     cr.wait_front(1);
                     cout.reserve_back(W);
-                    mul_init(cb_silu, cb_r);
+                    mul_tiles_init(cb_silu, cb_r);
                     tile_regs_acquire();
                     for (uint32_t j = 0; j < W; j++) mul_tiles(cb_silu, cb_r, j, 0, j);
                     tile_regs_commit();

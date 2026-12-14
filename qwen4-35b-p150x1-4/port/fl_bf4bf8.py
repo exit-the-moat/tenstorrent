@@ -156,7 +156,8 @@ def _mode_geom(mode_s: str):
 
 
 def _uni_cache_dir(mode_s: str) -> str:
-    return os.environ.get("Q4_EMMV_BF_CACHEDIR", f"/out/bf4bf8_uni_{mode_s}")
+    out_root = os.environ.get("Q4_CACHE_DIR", "/out")
+    return os.environ.get("Q4_EMMV_BF_CACHEDIR", f"{out_root}/bf4bf8_uni_{mode_s}")
 
 
 def _uni_paths(cdir: str, layer: int):

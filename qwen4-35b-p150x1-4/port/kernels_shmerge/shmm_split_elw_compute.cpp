@@ -9,7 +9,7 @@
 //
 // Bodies: b20's A/B/C sections VERBATIM minus the drain-point pre-waits and the toggles.
 // Startup mirrors b11-A: compute_kernel_hw_startup(AS, AO) - the 2-arg Regular overload,
-// src_a = src_b = AS (the intermediate), ocb = AO - then copy_init(AS) before the loops
+// src_a = src_b = AS (the intermediate), ocb = AO - then copy_tile_init(AS) before the loops
 // (b11 placement). All reconfig_data_format_srca / pack_reconfig_data_format calls keep
 // b11/b20's exact order (they are format-diff guards, no-ops when every CB is bf16, but
 // the proven sequence stays verbatim). Packing to BO (B) and COUT (C) without a
@@ -51,10 +51,10 @@ void kernel_main() {
     CircularBuffer c0(CO), c1(CS), c2(COUT);
 
     compute_kernel_hw_startup(AS, AO);   // Regular: src_a = src_b = AS, ocb = AO (b11-A)
-    copy_init(AS);                        // b11: intermediate unpack init before the loops
+    copy_tile_init(AS);                        // b11: intermediate unpack init before the loops
 
     // ---- A section (silumul; b20 verbatim minus the drain wait + disable toggle and
-    //      minus the inner copy_init(AS) - moved to the top, b11 placement) ----
+    //      minus the inner copy_tile_init(AS) - moved to the top, b11 placement) ----
     if (n_a) {
         uint32_t num_tiles = n_a;
         uint32_t done = 0;
@@ -67,7 +67,7 @@ void kernel_main() {
             a2.reserve_back(n);
             tile_regs_acquire();
             for (uint32_t i = 0; i < n; i++) {
-                copy_init(AG);
+                copy_tile_init(AG);
                 copy_tile(AG, i, i);
                 silu_tile_init();
                 silu_tile(i);
@@ -88,12 +88,12 @@ void kernel_main() {
             a3.reserve_back(n);
             mul_binary_tile_init();
             tile_regs_acquire();
-            copy_init(AS);
+            copy_tile_init(AS);
             for (uint32_t i = 0; i < n; i++) {
                 copy_tile(AS, i, i * 2);
             }
             reconfig_data_format_srca(AS, AU);
-            copy_init(AU);
+            copy_tile_init(AU);
             for (uint32_t i = 0; i < n; i++) {
                 copy_tile(AU, i, i * 2 + 1);
                 mul_binary_tile(i * 2, i * 2 + 1, i * 2);
@@ -115,7 +115,7 @@ void kernel_main() {
     // ---- B section (sigmoid; b20 verbatim minus the drain wait + disable toggle) ----
     if (n_b) {
         uint32_t num_tiles = n_b;
-        copy_init(BI);
+        copy_tile_init(BI);
         for (uint32_t i = 0; i < num_tiles; i++) {
             tile_regs_acquire();
             b0.wait_front(1);
@@ -135,7 +135,7 @@ void kernel_main() {
     // ---- C section (mulscalar; b20 verbatim minus the drain wait + disable toggle) ----
     if (n_c) {
         uint32_t num_tiles = n_c;
-        copy_init(CO);
+        copy_tile_init(CO);
         mul_binary_tile_init();          // no activations: template inits once in kernel_main
         c1.wait_front(1);               // template: scalar wait once, outside the chunk loop
         uint32_t done = 0;
@@ -144,12 +144,12 @@ void kernel_main() {
             c0.wait_front(n);
             c2.reserve_back(n);
             tile_regs_acquire();
-            copy_init(CO);
+            copy_tile_init(CO);
             for (uint32_t i = 0; i < n; i++) {
                 copy_tile(CO, i, i * 2);
             }
             reconfig_data_format_srca(CO, CS);
-            copy_init(CS);
+            copy_tile_init(CS);
             for (uint32_t i = 0; i < n; i++) {
                 copy_tile(CS, 0, i * 2 + 1);   // Always use scalar at index 0
                 mul_binary_tile(i * 2, i * 2 + 1, i * 2);

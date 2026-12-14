@@ -130,7 +130,7 @@ inline void dec_col(CircularBuffer& cw, CircularBuffer& cs, CircularBuffer& csb,
     csb.reserve_back(NSO);
     pack_reconfig_data_format(cb_sb);
     reconfig_data_format_srca(cb_s);
-    copy_init(cb_s);
+    copy_tile_init(cb_s);
     for (uint32_t o = 0; o < NSO; o++) {
         tile_regs_acquire();
         copy_tile(cb_s, o, 0);
@@ -164,7 +164,7 @@ inline void dec_col(CircularBuffer& cw, CircularBuffer& cs, CircularBuffer& csb,
             csx.push_back(2);
             tile_regs_acquire();
             reconfig_data_format_srca(cb_w);
-            copy_init(cb_w);
+            copy_tile_init(cb_w);
             copy_tile(cb_w, i, 0);
             copy_tile(cb_w, i + 1, 1);
             MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bs_lut2_mac, 0, VectorMode::RC_custom)));
@@ -216,7 +216,7 @@ inline void mm_slot(uint32_t dec0, uint32_t r) {
     transpose_dest_init<true, true>();
     transpose_dest<true, true>(0);
     reconfig_data_format_srca(cb_g);
-    copy_init(cb_g);
+    copy_tile_init(cb_g);
     copy_tile(cb_g, 0, 1);
     MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bsd_gout, 0, VectorMode::RC_custom)));
 }
@@ -283,7 +283,7 @@ void kernel_main() {
                     transpose_dest<true, true>(0);
                     transpose_dest<true, true>(1);
                     reconfig_data_format_srca(cb_g);
-                    copy_init(cb_g);
+                    copy_tile_init(cb_g);
                     copy_tile(cb_g, 0, 2);
                     MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bsd_gout2, 0, VectorMode::RC_custom)));
                     tile_regs_commit();
@@ -310,7 +310,7 @@ void kernel_main() {
                 ct.wait_front(2);
                 tile_regs_acquire();
                 reconfig_data_format_srca(cb_t);
-                copy_init(cb_t);
+                copy_tile_init(cb_t);
                 copy_tile(cb_t, 0, 0);
                 copy_tile(cb_t, 0, 1);
                 copy_tile(cb_t, 1, 2);
@@ -327,7 +327,7 @@ void kernel_main() {
                 mul_binary_tile(0, 2, 0);
 #ifdef PFG_WT   // * the row's routing weight (exact fp32: the weight CB unpacks to DEST in fp32)
                 reconfig_data_format_srca(cb_wt);
-                copy_init(cb_wt);
+                copy_tile_init(cb_wt);
                 copy_tile(cb_wt, r, 3);
                 mul_binary_tile_init();
                 mul_binary_tile(0, 3, 0);

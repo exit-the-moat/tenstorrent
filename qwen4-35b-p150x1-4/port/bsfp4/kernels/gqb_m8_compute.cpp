@@ -123,7 +123,7 @@ void kernel_main() {
         csb.reserve_back(NSO);
         pack_reconfig_data_format(cb_sb);
         reconfig_data_format_srca(cb_s);
-        copy_init(cb_s);
+        copy_tile_init(cb_s);
         tile_regs_acquire();
         for (uint32_t o = 0; o < NSO; o++) copy_tile(cb_s, o, o);
         tile_regs_commit();
@@ -140,7 +140,7 @@ void kernel_main() {
         for (uint32_t sb_i = 0; sb_i < NSO; sb_i++) {
             cwd.reserve_back(16);
             reconfig_data_format_srca(cb_w);
-            copy_init(cb_w);
+            copy_tile_init(cb_w);
             forced_exp(1);
             MATH((ckernel::sfpu::bs_lut4_prep()));
             for (uint32_t s0 = 0; s0 < 16; s0 += 4) {
@@ -202,7 +202,7 @@ void kernel_main() {
 #pragma GCC unroll 4
         for (uint32_t k = 0; k < KT; k++) mmf<MM_FID>(cb_a, cb_dec, k, k, 0);
         reconfig_data_format_srca(cb_g);
-        copy_init(cb_g);
+        copy_tile_init(cb_g);
         copy_tile(cb_g, 0, 1);
         MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bsd_gout_rows07, 0, VectorMode::RC_custom)));
         tile_regs_commit();

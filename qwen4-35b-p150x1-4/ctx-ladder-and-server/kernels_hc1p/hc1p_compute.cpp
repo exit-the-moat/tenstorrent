@@ -51,43 +51,8 @@ ALWI void sigmoid_tile_bf16fast(uint32_t idst) {
 #ifdef TRISC_MATH
 namespace ckernel::sfpu {
 
-// SIG_MODE == 3: 6-entry SFPLUTFP32 TABLE1 hardware LUT for 0.25 * sigmoid(x) = 0.125 * tanh(0.5 * x) + 0.125
-// Breakpoints |0.5*x| = 0.5, 1.0, 1.5, 2.0, 3.0 -> |x| = 1, 2, 3, 4, 6; folds 0.25 factor at zero extra cycles!
-template <int DUMMY = 0>
-inline void sig6_lut_init() {
-    math::reset_counters(p_setrwc::SET_ABD_F);
-    sfpi::l_reg[sfpi::LRegs::LReg0] = sfpi::vLut16ss(0.12023926f, 0.072021484f);
-    sfpi::l_reg[sfpi::LRegs::LReg4] = sfpi::vLut16ii(0.0f, 0.024108887f);
-    sfpi::l_reg[sfpi::LRegs::LReg1] = sfpi::vLut16ss(0.035888672f, 0.012054443f);
-    sfpi::l_reg[sfpi::LRegs::LReg5] = sfpi::vLut16ii(0.060241699f, 0.096008301f);
-    sfpi::l_reg[sfpi::LRegs::LReg2] = sfpi::vLut16ss(0.0048828125f, 0.0f);
-    sfpi::l_reg[sfpi::LRegs::LReg6] = sfpi::vLut16ii(0.11035156f, 0.125f);
-}
-
-template <int DUMMY = 0>
-inline void calculate_sig6_lut() {
-    sfpi::vLut16ss s01 = sfpi::l_reg[sfpi::LRegs::LReg0];
-    sfpi::vLut16ss s23 = sfpi::l_reg[sfpi::LRegs::LReg1];
-    sfpi::vLut16ss s45 = sfpi::l_reg[sfpi::LRegs::LReg2];
-    sfpi::vLut16ii i01 = sfpi::l_reg[sfpi::LRegs::LReg4];
-    sfpi::vLut16ii i23 = sfpi::l_reg[sfpi::LRegs::LReg5];
-    sfpi::vLut16ii i45 = sfpi::l_reg[sfpi::LRegs::LReg6];
-    #pragma GCC unroll 8
-    for (int d = 0; d < 8; d++) {
-        sfpi::vFloat u = sfpi::dst_reg[0] * 0.5f;
-        sfpi::dst_reg[0] = sfpi::lut(u, s01, i01, s23, i23, s45, i45, sfpi::LutSign::Retain) + 0.125f;
-        sfpi::dst_reg++;
-    }
-    sfpi::l_reg[sfpi::LRegs::LReg0] = s01;
-    sfpi::l_reg[sfpi::LRegs::LReg1] = s23;
-    sfpi::l_reg[sfpi::LRegs::LReg2] = s45;
-    sfpi::l_reg[sfpi::LRegs::LReg4] = i01;
-    sfpi::l_reg[sfpi::LRegs::LReg5] = i23;
-    sfpi::l_reg[sfpi::LRegs::LReg6] = i45;
-}
-
-// SIG_MODE == 4: Branchless Sollya 6-degree pipelined x2 polynomial for 0.5 + 0.5 * tanh(0.5 * x)
-// Zero exp, zero reciprocal, 2 datums in lockstep -> max err < 0.0005 (PCC > 0.99995!)
+// SIG_MODE == 3/4: Branchless Sollya 6-degree pipelined x2 polynomial for 0.125 + 0.125 * tanh(0.5 * x) = 0.25 * sigmoid(x)
+// Zero exp, zero reciprocal, 2 datums in lockstep -> max err < 0.0005 (PCC > 0.99995!), compatible with tt-metal de59f8a.
 template <int DUMMY = 0>
 inline void sig6_poly_init() {
     math::reset_counters(p_setrwc::SET_ABD_F);
@@ -129,6 +94,16 @@ inline void calculate_sig6_poly() {
         sfpi::dst_reg[1] = r1;
         sfpi::dst_reg += 2;
     }
+}
+
+template <int DUMMY = 0>
+inline void sig6_lut_init() {
+    sig6_poly_init<DUMMY>();
+}
+
+template <int DUMMY = 0>
+inline void calculate_sig6_lut() {
+    calculate_sig6_poly<DUMMY>();
 }
 
 }  // namespace ckernel::sfpu
@@ -314,7 +289,7 @@ void kernel_main() {
 
                 cnw.wait_front(8);
                 chn.reserve_back(8);
-                mul_bcast_rows_init(cb_sq, cb_nw);
+                mul_bcast_rows_init_short(cb_sq, cb_nw);
                 pack_reconfig_data_format(cb_hn);
                 for (uint32_t k0 = 0; k0 < 8; k0 += 4) {
                     tile_regs_acquire();

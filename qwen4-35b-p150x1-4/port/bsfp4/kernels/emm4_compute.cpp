@@ -169,7 +169,7 @@ void kernel_main() {
         // D2: codes -> E2M1 values
         {BZ("D2");
         reconfig_data_format_srca(cb_w);
-        copy_init(cb_w);
+        copy_tile_init(cb_w);
 #ifndef BS_FORCEON
         UNPACK((TTI_STALLWAIT(p_stall::STALL_CFG, p_stall::UNPACK)));
         UNPACK((cfg_reg_rmw_tensix<UNP0_FORCED_SHARED_EXP_shared_exp_RMW>(128)));
@@ -234,7 +234,7 @@ void kernel_main() {
 #endif
         {
         reconfig_data_format_srca(cb_s);
-        copy_init(cb_s);
+        copy_tile_init(cb_s);
         for (uint32_t c0 = 0; c0 < NSO; c0 += 4) {
             const uint32_t nn = NSO - c0 < 4 ? NSO - c0 : 4;
             csb.reserve_back(nn);
@@ -288,7 +288,7 @@ void kernel_main() {
                 for (uint32_t k = 0; k < nk; k++) matmul_tiles(cb_a, cb_dec, k0 + k, k0 + k, tp);
             }
 #endif
-            copy_init(cb_sb);
+            copy_tile_init(cb_sb);
             copy_tile(cb_sb, o, 2);
 #ifndef BS_NO_SAPPLY
             MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bs_sapply_rt, 0, VectorMode::RC_custom, tp)));
@@ -298,7 +298,7 @@ void kernel_main() {
             transpose_dest_init<true, true>();
             transpose_dest<true, true>(3);
         }
-        copy_init(cb_g);
+        copy_tile_init(cb_g);
         copy_tile(cb_g, 0, 2);
         MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bs_final, 0, VectorMode::RC_custom)));
 #ifdef BS_ACT
@@ -314,7 +314,7 @@ void kernel_main() {
             CircularBuffer cgt(cb_gt);
             cgt.wait_front(1);
             reconfig_data_format_srca(cb_gt);
-            copy_init(cb_gt);
+            copy_tile_init(cb_gt);
             copy_tile(cb_gt, 0, 1);
             copy_tile(cb_gt, 0, 2);
 #if defined(BS_ROWACT) && !defined(BS_SILU)
@@ -324,8 +324,8 @@ void kernel_main() {
 #define BS_AR_U(FN, T, IDX, ...) MATH((SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, FN, T, IDX, VectorMode::R, ##__VA_ARGS__)))
 #define BS_AR_MUL(A, B, O) MATH((SFPU_BINARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_sfpu_binary_mul, (APPROX, ckernel::BinaryOp::MUL, 2, DST_ACCUM_MODE), A, B, O, VectorMode::R)))
             binop_with_scalar_tile_init();
-            BS_AR_U(calculate_binop_with_scalar, (APPROX, MUL_UNARY, 2, DST_ACCUM_MODE), 1, 0x3E800000u);   // 0.25
-            BS_AR_U(calculate_binop_with_scalar, (APPROX, MUL_UNARY, 2, DST_ACCUM_MODE), 0, 0x3D23D70Au);   // 0.04
+            BS_AR_U(calculate_binop_with_scalar, (APPROX, MUL_UNARY, 2), 1, 0x3E800000u);   // 0.25
+            BS_AR_U(calculate_binop_with_scalar, (APPROX, MUL_UNARY, 2), 0, 0x3D23D70Au);   // 0.04
             tanh_tile_init();
             BS_AR_U(calculate_tanh, (false, DST_ACCUM_MODE, 2), 1);
             BS_AR_U(calculate_tanh, (false, DST_ACCUM_MODE, 2), 0);

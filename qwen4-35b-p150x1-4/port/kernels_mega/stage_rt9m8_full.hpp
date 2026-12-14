@@ -482,7 +482,7 @@ FORCE_INLINE void run_compute(uint32_t rta_base, uint32_t crta_base) {
     CircularBuffer ckred(cb_kred), csum(cb_sum);
     ckred.wait_front(KS - 1);
     reconfig_data_format_srca(cb_kred);
-    copy_init(cb_kred);
+    copy_tile_init(cb_kred);
     for (uint32_t j = 0; j < KS - 1; j++) {
         copy_tile(cb_kred, j, 1);
         MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::rt9_add_rows07, 0, VectorMode::RC_custom)));
@@ -503,7 +503,7 @@ FORCE_INLINE void run_compute(uint32_t rta_base, uint32_t crta_base) {
     cg.wait_front(1);
     cgs.reserve_back(1);
     reconfig_data_format_srca(cb_g);
-    copy_init(cb_g);
+    copy_tile_init(cb_g);
     tile_regs_acquire();
     copy_tile(cb_g, 0, 0);
     sigmoid_tile_init();
@@ -518,7 +518,7 @@ FORCE_INLINE void run_compute(uint32_t rta_base, uint32_t crta_base) {
     cx.wait_front(1); cm.wait_front(1);
     ce.reserve_back(1);
     reconfig_data_format(cb_x, cb_m);
-    sub_init(cb_x, cb_m);
+    sub_tiles_init(cb_x, cb_m);
     tile_regs_acquire();
     sub_tiles(cb_x, cb_m, 0, 0, 0);
     exp_tile_init();
@@ -538,7 +538,7 @@ FORCE_INLINE void run_compute(uint32_t rta_base, uint32_t crta_base) {
     matmul_tiles(cb_e, cb_ones, 0, 0, 0);
     recip_tile_init();
     recip_tile(0, VectorMode::R);
-    copy_init(cb_e);
+    copy_tile_init(cb_e);
     copy_tile(cb_e, 0, 1);
     MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::rt9_mul_col0_7, 0, VectorMode::RC_custom)));
     tile_regs_commit();

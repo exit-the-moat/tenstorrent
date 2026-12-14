@@ -34,7 +34,7 @@ constexpr uint32_t cb_ones = 0, cb_q = 1, cb_w = 2, cb_z = 3, cb_a = 4, cb_b = 5
 
 ALWI void add_bin_r6(uint32_t d0, uint32_t d1, uint32_t od) {
     MATH((SFPU_BINARY_CALL(DST_SYNC_MODE, true, calculate_sfpu_binary,
-                           (APPROX, ckernel::BinaryOp::ADD, 6, true, ckernel::DstRoundingMode::Default),
+                           (APPROX, ckernel::BinaryOp::ADD, 6, true),
                            d0, d1, od, VectorMode::R)));
 }
 ALWI void silu_r6(uint32_t d) {
@@ -42,7 +42,7 @@ ALWI void silu_r6(uint32_t d) {
 }
 ALWI void add_bin_r4(uint32_t d0, uint32_t d1, uint32_t od) {
     MATH((SFPU_BINARY_CALL(DST_SYNC_MODE, true, calculate_sfpu_binary,
-                           (APPROX, ckernel::BinaryOp::ADD, 4, true, ckernel::DstRoundingMode::Default),
+                           (APPROX, ckernel::BinaryOp::ADD, 4, true),
                            d0, d1, od, VectorMode::R)));
 }
 ALWI void mul_bin_r4(uint32_t d0, uint32_t d1, uint32_t od) {
@@ -50,13 +50,13 @@ ALWI void mul_bin_r4(uint32_t d0, uint32_t d1, uint32_t od) {
                            (APPROX, ckernel::BinaryOp::MUL, 4, true), d0, d1, od, VectorMode::R)));
 }
 ALWI void mul_unary_r4(uint32_t d, uint32_t p) {
-    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, true, calculate_binop_with_scalar, (APPROX, MUL_UNARY, 4, true), d, VectorMode::R, p));
+    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, true, calculate_binop_with_scalar, (APPROX, MUL_UNARY, 4), d, VectorMode::R, p));
 }
 ALWI void add_unary_r4(uint32_t d, uint32_t p) {
-    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, true, calculate_binop_with_scalar, (APPROX, ADD_UNARY, 4, true), d, VectorMode::R, p));
+    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, true, calculate_binop_with_scalar, (APPROX, ADD_UNARY, 4), d, VectorMode::R, p));
 }
 ALWI void rsqrt_r4(uint32_t d) {
-    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, true, calculate_rsqrt, (APPROX, 4, true, true), d, VectorMode::R));
+    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, true, calculate_rsqrt, (APPROX, 4, true, true, false), d, VectorMode::R));
 }
 ALWI void sigmoid_r4(uint32_t d) {
     MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, true, calculate_sigmoid, (false, true, 4), d, VectorMode::R));
@@ -74,7 +74,7 @@ ALWI void mul_bin_r2(uint32_t d0, uint32_t d1, uint32_t od) {
 }
 ALWI void sub_bin_r2(uint32_t d0, uint32_t d1, uint32_t od) {
     MATH((SFPU_BINARY_CALL(DST_SYNC_MODE, true, calculate_sfpu_binary,
-                           (APPROX, ckernel::BinaryOp::SUB, 2, true, ckernel::DstRoundingMode::Default),
+                           (APPROX, ckernel::BinaryOp::SUB, 2, true),
                            d0, d1, od, VectorMode::R)));
 }
 

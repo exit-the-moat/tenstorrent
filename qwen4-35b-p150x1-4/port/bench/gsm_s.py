@@ -5,7 +5,10 @@
 # Uses the production traced decode step (Q4_ARGMAX/Q4_DEMB/Q4_LMH_INK default on).
 import os, sys, time, json, re
 import torch, ttnn
-sys.path.insert(0, "/w"); sys.path.insert(0, "/w/stkd")
+_ROOT_B = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (_ROOT_B, "/w", "/w/stkd"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 import flash_tp as ft
 import flash_cfg as FC
 from flash_tp_dec import TPDecoder
@@ -18,11 +21,13 @@ PB = os.environ.get("PF_B", "1") == "1"
 MAX_NEW = int(os.environ.get("MAX_NEW", "448"))
 NPROMPTS = int(os.environ.get("NPROMPTS", "0")) or None
 TAG = os.environ.get("TAG", f"gsm60_c{C}")
-OUTD = f"/out/trace/{TAG}"; os.makedirs(OUTD, exist_ok=True)
+_OUT_ROOT = os.environ.get("Q4_CACHE_DIR", "/out")
+OUTD = f"{_OUT_ROOT}/trace/{TAG}"; os.makedirs(OUTD, exist_ok=True)
 def log(*a): print("[pfgsm60]", *a, flush=True)
 
-Q = json.load(open("/w/prompts_gsm60_q4.json"))[:NPROMPTS]
-tokz = Tokenizer.from_file(os.environ.get("TOK", "/models/qwen4/tokenizer-compat/tokenizer.json"))
+PROMPTS = os.environ.get("PROMPTS", "/w/prompts_gsm60_q4.json")
+Q = json.load(open(PROMPTS))[:NPROMPTS]
+tokz = Tokenizer.from_file(os.environ.get("TOK", os.path.join(FC.MD, "tokenizer-compat", "tokenizer.json")))
 STOP = set(FC.STOP)
 log("prompts", len(Q), "C", C, "TPPrefillB", PB, "max_new", MAX_NEW, "stop", sorted(STOP))
 

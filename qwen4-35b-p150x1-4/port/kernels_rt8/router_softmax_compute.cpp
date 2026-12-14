@@ -30,7 +30,7 @@ void kernel_main() {
         g.wait_front(1);
         gs.reserve_back(1);
         tile_regs_acquire();
-        copy_init(cb_g);
+        copy_tile_init(cb_g);
         copy_tile(cb_g, 0, 0);
         sigmoid_tile_init();
         sigmoid_tile(0);
@@ -46,7 +46,7 @@ void kernel_main() {
     m.wait_front(1);
     e.reserve_back(1);
     tile_regs_acquire();
-    sub_init(cb_x, cb_m);
+    sub_tiles_init(cb_x, cb_m);
     sub_tiles(cb_x, cb_m, 0, 0, 0);
     exp_tile_init();
     exp_tile(0);
@@ -76,7 +76,7 @@ void kernel_main() {
     s.wait_front(1);
     out.reserve_back(1);
     tile_regs_acquire();
-    mul_init(cb_e, cb_s, false);
+    mul_tiles_init(cb_e, cb_s, false);
     mul_tiles(cb_e, cb_s, 0, 0, 0);
     tile_regs_commit();
     tile_regs_wait();

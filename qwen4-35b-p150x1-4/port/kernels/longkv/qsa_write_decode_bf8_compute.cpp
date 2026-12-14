@@ -10,7 +10,7 @@ void kernel_main() {
     constexpr uint32_t cb_pk = 1u;
 
     compute_kernel_hw_startup(cb_in, cb_pk);
-    copy_init(cb_in);
+    copy_tile_init(cb_in);
 
     cb_wait_front(cb_in, 1u);
     cb_reserve_back(cb_pk, 1u);

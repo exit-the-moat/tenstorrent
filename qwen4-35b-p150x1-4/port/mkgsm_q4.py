@@ -1,7 +1,7 @@
 # P2a: GSM8K prompts for Qwen4 (the flash1 prompt text and scoring, rendered with the Qwen4 encoder, enable_thinking=False).
 # usage: python -I mkgsm_q4.py <gsm8k.jsonl> <out.json>  (env Q4_TOKDIR, default /opt/qwen4/ref/tok)
-import json, sys
-sys.path.insert(0, "/opt/qwen4/model")
+import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import q4tok
 PROMPT = "Solve this math problem. Show your working briefly, then give the final answer on its own line as '#### <number>'.\n\n"
 E = q4tok.make_encoder()

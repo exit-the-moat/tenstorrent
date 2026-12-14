@@ -39,8 +39,16 @@ _SETR = None
 def _setr_lib():
     global _SETR
     if _SETR is None:
-        import ctypes
-        _SETR = ctypes.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libsetr.so"))
+        import ctypes, subprocess
+        d_here = os.path.dirname(os.path.abspath(__file__))
+        so_p = os.path.join(d_here, "libsetr.so")
+        if not os.path.exists(so_p):
+            c_p = os.path.join(d_here, "setr.c")
+            if not os.access(d_here, os.W_OK):
+                so_p = "/tmp/libsetr.so"
+            if not os.path.exists(so_p) and os.path.exists(c_p):
+                subprocess.check_call(["gcc", "-O3", "-shared", "-fPIC", c_p, "-o", so_p])
+        _SETR = ctypes.CDLL(so_p)
         P_ = ctypes.c_void_p
         _SETR.setr_route.argtypes = [P_, ctypes.c_int, ctypes.c_int, ctypes.c_int, P_, ctypes.c_int, P_, P_, ctypes.c_int,
                                      ctypes.c_int, P_, P_, P_, P_]

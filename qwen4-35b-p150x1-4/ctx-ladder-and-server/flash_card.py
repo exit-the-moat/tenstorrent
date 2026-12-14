@@ -14,8 +14,9 @@ import bfp
 
 from flash_cfg import MD, NL, PLE_LAYERS
 from flash_cfg import HC_W, HC_PAD, HC_ZW, HC_LOWRANK, SH_PAD, GDN_QD, GDN_VD, GDN_KH, GDN_VH, GDN_DK, GDN_DV, NH, NKV, HD
-CONV = os.environ.get("FLASH_CONV", "/out/conv")
-CACHE = Path(os.environ.get("FLASH_TTCACHE", "/out/ttcache"))
+_OUT_ROOT = os.environ.get("Q4_CACHE_DIR", "/out")
+CONV = os.environ.get("FLASH_CONV", f"{_OUT_ROOT}/conv")
+CACHE = Path(os.environ.get("FLASH_TTCACHE", f"{_OUT_ROOT}/ttcache"))
 PFX = "model.language_model."
 PLE_FAST_Q4 = os.environ.get("Q4_PLE_FAST", "1") == "1"   # ep2h lever: LUT + readahead row fetch (default on, ep2i)
 from flash_cfg import H, HC, I, E, K
@@ -171,7 +172,15 @@ class HostExperts:
     """Router + routed experts on the CPU. Expert bytes: mmap of the converted store (page cache)."""
 
     def __init__(self, fmt="4/4"):
-        fm = json.load(open(f"{CONV}/FORMATS.json"))[fmt]
+        fmt_path = f"{CONV}/FORMATS.json"
+        if not os.path.exists(fmt_path):
+            self.gk = self.dk = ""
+            self.gfmt = self.dfmt = 4
+            self.maps = [None] * NL
+            self.router = [None] * NL
+            self.stats = np.zeros((NL, E), np.int64)
+            return
+        fm = json.load(open(fmt_path))[fmt]
         self.gk, self.dk = fm["gate_up"], fm["down"]
         self.gfmt, self.dfmt = int(self.gk[2:]), int(self.dk[2:])
         self.maps = []
@@ -580,8 +589,15 @@ class HostPLE:
     def _ensure_c_ple(self):
         if hasattr(self, "_c_ple"):
             return
-        import ctypes
-        so_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libple_fast.so")
+        import ctypes, subprocess
+        d_here = os.path.dirname(os.path.abspath(__file__))
+        so_p = os.path.join(d_here, "libple_fast.so")
+        if not os.path.exists(so_p):
+            c_p = os.path.join(d_here, "ple_fast.c")
+            if not os.access(d_here, os.W_OK):
+                so_p = "/tmp/libple_fast.so"
+            if not os.path.exists(so_p) and os.path.exists(c_p):
+                subprocess.check_call(["gcc", "-O3", "-mavx2", "-mfma", "-pthread", "-shared", "-fPIC", c_p, "-o", so_p])
         lib = ctypes.CDLL(so_p)
         lib.ple_pool_init(8)
         lib.ple_mmap_gather_u16.argtypes = [

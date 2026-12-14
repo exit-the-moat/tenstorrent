@@ -14,7 +14,10 @@ ENABLED = os.environ.get("Q4_MEGA_GDN", "0") == "1"
 FULL_PERSISTENT = os.environ.get("Q4_MEGA_FULL", "0") == "1"
 KDIR_MEGA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernels_mega")
 
-_D3B_ROOT = "/opt/ep0/tt-metal/models/demos/deepseek_v3_b1"
+_D3B_ROOT = os.path.join(
+    os.environ.get("TT_METAL_HOME", "/home/container_app_user/tt-metal"),
+    "models", "demos", "deepseek_v3_b1",
+)
 if _D3B_ROOT not in sys.path:
     sys.path.insert(0, _D3B_ROOT)
 

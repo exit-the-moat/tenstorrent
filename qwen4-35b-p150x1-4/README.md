@@ -6,6 +6,8 @@ Episode 7 of the [Exit the Moat](https://www.youtube.com/@ExitTheMoat) channel. 
 
 This folder holds the source code, benchmark reports, and payback simulation. There are no model weights or binary caches here; first runs build their on-disk weight caches from the original checkpoint.
 
+> **Starting from scratch on a single Blackhole p150a card?** Follow the dedicated step-by-step **[`README-1CARD.md`](README-1CARD.md)** guide with every exact command to launch the pinned container, run microbenchmarks, and serve Qwen 4 35B-A3B with DFlash2, 1024-token shared paged KV (`bf4_bf8` or `bf4` with `bf8` KV), and Phase-4 Turbo Prefill — no `tt-metal` rebuild required.
+
 ---
 
 ## The model, and what runs on the cards
@@ -161,13 +163,20 @@ Reproduces all three 256k multi-compaction scenarios (`standard_256k`, `heavy_to
 
 ### 2. Blackhole Container Environment
 
-Launch inside the pinned TT-Metal image (`vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.20.0-de59f8a-03fa3af`) with `port/` mounted at `/w`, `tt-metal @ 3c0de7d6d` at `/opt/tt-metal`, and your local Qwen 4 35B-A3B checkpoint + cache directory mounted:
+Launch inside the pinned TT-Metal image (`ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.20.0-de59f8a-03fa3af`) using its built-in `tt-metal` (`/home/container_app_user/tt-metal`, no C++ rebuild required) with `port/` (or overlaid `port/` + `ctx-ladder-and-server/`) mounted at `/w`, persistent cache at `/out`, and your local Qwen 4 35B-A3B checkpoint + DFlash2 drafter mounted at `/models/qwen4` and `/models/df2`. For a complete copy-paste single-card walkthrough, see **[`README-1CARD.md`](README-1CARD.md)**.
 
 ```bash
-export TT_METAL_HOME=/opt/tt-metal
-export PYTHONPATH=/opt/tt-metal:/opt/tt-metal/ttnn:/w
+source /home/container_app_user/tt-metal/python_env/bin/activate
+unset WH_ARCH_YAML LD_LIBRARY_PATH
+
+export TT_METAL_HOME=/home/container_app_user/tt-metal
+export PYTHONPATH=/w:/home/container_app_user/tt-metal:/home/container_app_user/tt-metal/ttnn
 export ARCH_NAME=blackhole
 export TT_VISIBLE_DEVICES=0,1,2,3   # or 0 (1c), 0,3 (2c 2-cable pair)
+export FLASH_ND=4                   # match card count: 1, 2, or 4
+export FLASH_MODEL=/models/qwen4
+export DF2_CKPT=/models/df2/model.safetensors
+export Q4_CACHE_DIR=/out
 export OMP_NUM_THREADS=2            # 2 for DFlash2; 8 for Plain decode / Prefill
 ```
 

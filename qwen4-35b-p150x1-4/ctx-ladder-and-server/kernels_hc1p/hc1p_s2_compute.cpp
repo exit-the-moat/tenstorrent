@@ -53,41 +53,8 @@ constexpr uint32_t W_CAP      = 64;
 #ifdef TRISC_MATH
 namespace ckernel::sfpu {
 
-// SIG_MODE == 3: 6-entry SFPLUTFP32 TABLE1 hardware LUT for 0.25 * sigmoid(x) = 0.125 * tanh(0.5 * x) + 0.125
-template <int DUMMY = 0>
-inline void sig6_lut_q_init() {
-    math::reset_counters(p_setrwc::SET_ABD_F);
-    sfpi::l_reg[sfpi::LRegs::LReg0] = sfpi::vLut16ss(0.12023926f, 0.072021484f);
-    sfpi::l_reg[sfpi::LRegs::LReg4] = sfpi::vLut16ii(0.0f, 0.024108887f);
-    sfpi::l_reg[sfpi::LRegs::LReg1] = sfpi::vLut16ss(0.035888672f, 0.012054443f);
-    sfpi::l_reg[sfpi::LRegs::LReg5] = sfpi::vLut16ii(0.060241699f, 0.096008301f);
-    sfpi::l_reg[sfpi::LRegs::LReg2] = sfpi::vLut16ss(0.0048828125f, 0.0f);
-    sfpi::l_reg[sfpi::LRegs::LReg6] = sfpi::vLut16ii(0.11035156f, 0.125f);
-}
-
-template <int DUMMY = 0>
-inline void calculate_sig6_lut_q() {
-    sfpi::vLut16ss s01 = sfpi::l_reg[sfpi::LRegs::LReg0];
-    sfpi::vLut16ss s23 = sfpi::l_reg[sfpi::LRegs::LReg1];
-    sfpi::vLut16ss s45 = sfpi::l_reg[sfpi::LRegs::LReg2];
-    sfpi::vLut16ii i01 = sfpi::l_reg[sfpi::LRegs::LReg4];
-    sfpi::vLut16ii i23 = sfpi::l_reg[sfpi::LRegs::LReg5];
-    sfpi::vLut16ii i45 = sfpi::l_reg[sfpi::LRegs::LReg6];
-    #pragma GCC unroll 8
-    for (int d = 0; d < 8; d++) {
-        sfpi::vFloat u = sfpi::dst_reg[0] * 0.5f;
-        sfpi::dst_reg[0] = sfpi::lut(u, s01, i01, s23, i23, s45, i45, sfpi::LutSign::Retain) + 0.125f;
-        sfpi::dst_reg++;
-    }
-    sfpi::l_reg[sfpi::LRegs::LReg0] = s01;
-    sfpi::l_reg[sfpi::LRegs::LReg1] = s23;
-    sfpi::l_reg[sfpi::LRegs::LReg2] = s45;
-    sfpi::l_reg[sfpi::LRegs::LReg4] = i01;
-    sfpi::l_reg[sfpi::LRegs::LReg5] = i23;
-    sfpi::l_reg[sfpi::LRegs::LReg6] = i45;
-}
-
-// SIG_MODE == 4: Branchless Sollya 6-deg pipelined x2 polynomial for 0.125 + 0.125 * tanh(0.5 * x)
+// SIG_MODE == 3/4: Branchless Sollya 6-deg pipelined x2 polynomial for 0.125 + 0.125 * tanh(0.5 * x) = 0.25 * sigmoid(x)
+// Compatible with tt-metal de59f8a (no vLut16ss dependency).
 template <int DUMMY = 0>
 inline void sig6_poly_q_init() {
     math::reset_counters(p_setrwc::SET_ABD_F);
@@ -127,6 +94,16 @@ inline void calculate_sig6_poly_q() {
         sfpi::dst_reg[1] = r1;
         sfpi::dst_reg += 2;
     }
+}
+
+template <int DUMMY = 0>
+inline void sig6_lut_q_init() {
+    sig6_poly_q_init<DUMMY>();
+}
+
+template <int DUMMY = 0>
+inline void calculate_sig6_lut_q() {
+    calculate_sig6_poly_q<DUMMY>();
 }
 
 }  // namespace ckernel::sfpu
@@ -225,7 +202,7 @@ void kernel_main() {
                     for (uint32_t b = 0; b < NT_H; b += 8) {
                         csho.wait_front(8);
                         if constexpr (FUSE_SH == 1) {
-                            mul_bcast_cols_init(cb_sh_o, cb_sh_gsig);
+                            mul_bcast_cols_init_short(cb_sh_o, cb_sh_gsig);
                             pack_reconfig_data_format(cb_o);
                             for (uint32_t k0 = 0; k0 < 8; k0 += 4) {
                                 tile_regs_acquire();
@@ -240,7 +217,7 @@ void kernel_main() {
                             csho.pop_front(8);
                         } else {
                             csq.reserve_back(8);
-                            mul_bcast_cols_init(cb_sh_o, cb_sh_gsig);
+                            mul_bcast_cols_init_short(cb_sh_o, cb_sh_gsig);
                             pack_reconfig_data_format(cb_sq);
                             for (uint32_t k0 = 0; k0 < 8; k0 += 4) {
                                 tile_regs_acquire();
@@ -411,7 +388,7 @@ void kernel_main() {
 
                     cnw.wait_front(16);
                     chn.reserve_back(16);
-                    mul_bcast_rows_init(cb_sq, cb_nw);
+                    mul_bcast_rows_init_short(cb_sq, cb_nw);
                     pack_reconfig_data_format(cb_hn);
                     for (uint32_t k0 = 0; k0 < 16; k0 += 4) {
                         tile_regs_acquire();

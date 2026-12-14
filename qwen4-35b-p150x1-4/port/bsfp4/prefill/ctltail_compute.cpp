@@ -19,21 +19,21 @@ void kernel_main() {
     for (uint32_t q = 0; q < nj; q++) {
         c0.wait_front(4);
         tile_regs_acquire();
-        copy_init(0);
+        copy_tile_init(0);
         copy_tile(0, 0, 0);          // F
         tanh_tile_init();
         tanh_tile(0);                // fg
-        copy_init(0);
+        copy_tile_init(0);
         copy_tile(0, 2, 1);          // x
         mul_binary_tile_init();
         mul_binary_tile(0, 1, 0);    // fg x
         sub_binary_tile_init();
         sub_binary_tile(1, 0, 2);    // t1 = x - fg x
-        copy_init(0);
+        copy_tile_init(0);
         copy_tile(0, 1, 0);          // G
         tanh_tile_init();
         tanh_tile(0);                // mg
-        copy_init(0);
+        copy_tile_init(0);
         copy_tile(0, 3, 1);          // mm
         mul_binary_tile_init();
         mul_binary_tile(0, 1, 0);    // mg mm

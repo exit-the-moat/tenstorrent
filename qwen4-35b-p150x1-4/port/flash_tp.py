@@ -33,9 +33,10 @@ from flash_stage import GU_PAGES, DN_PAGES, PageCopy, EXPERT_BYTES
 
 # tensor caches store mesh coordinates: one cache per mesh shape
 ND = C_.ND                                             # cards (flash_cfg: FLASH_ND)
-CACHE_TP = Path(os.environ.get("FLASH_TTCACHE_TP", "/out/ttcache_tp_nd1" if ND == 1 else (
-    "/out/ttcache_tp4" if ND == 4 else (
-    "/out/ttcache_tp" if os.environ.get("FLASH_MESH", "1,2") == "1,2" else "/out/ttcache_tp21"))))
+_OUT_ROOT = os.environ.get("Q4_CACHE_DIR", "/out")
+CACHE_TP = Path(os.environ.get("FLASH_TTCACHE_TP", f"{_OUT_ROOT}/ttcache_tp_nd1" if ND == 1 else (
+    f"{_OUT_ROOT}/ttcache_tp4" if ND == 4 else (
+    f"{_OUT_ROOT}/ttcache_tp" if os.environ.get("FLASH_MESH", "1,2") == "1,2" else f"{_OUT_ROOT}/ttcache_tp21"))))
 SETR_RM = os.environ.get("FLASH_SETR_RM", "1") == "1"
 
 
@@ -788,6 +789,7 @@ class TPModel:
         E4 = torch.zeros(1, HC, 32, H)
         for j in range(HC):
             E4[0, j, j, :] = 1.0
+        CACHE_TP.mkdir(parents=True, exist_ok=True)
         self.E4 = mc.rep(E4, cache=CACHE_TP / "E4")
         E1 = torch.zeros(32, H); E1[0] = 1.0
         self.E1 = mc.rep(E1, cache=CACHE_TP / "E1")

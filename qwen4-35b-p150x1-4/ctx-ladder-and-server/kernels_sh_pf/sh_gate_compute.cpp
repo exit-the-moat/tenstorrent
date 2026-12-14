@@ -29,7 +29,7 @@ void kernel_main() {
     for (uint32_t u = u0; u < u1; u++) {
         cg.wait_front(1);
         cgs.reserve_back(1);
-        copy_init(cb_g);
+        copy_tile_init(cb_g);
         tile_regs_acquire();
         copy_tile(cb_g, 0, 0);
         sigmoid_tile_init();
@@ -43,7 +43,7 @@ void kernel_main() {
 
         cgs.wait_front(1);
         if constexpr (HAS_ADD == 0) {
-            mul_bcast_cols_init(cb_o, cb_gsig);
+            mul_bcast_cols_init_short(cb_o, cb_gsig);
             for (uint32_t k = 0; k < HALF_NT; k += B) {
                 co.wait_front(B);
                 cout.reserve_back(B);
@@ -66,7 +66,7 @@ void kernel_main() {
             for (uint32_t k = 0; k < HALF_NT; k += B) {
                 co.wait_front(B);
                 ctmp.reserve_back(B);
-                mul_bcast_cols_init(cb_o, cb_gsig);
+                mul_bcast_cols_init_short(cb_o, cb_gsig);
                 for (uint32_t k0 = 0; k0 < B; k0 += 4) {
                     tile_regs_acquire();
                     for (uint32_t i = 0; i < 4; i++) {
@@ -85,7 +85,7 @@ void kernel_main() {
                 ctmp.wait_front(B);
                 cex.wait_front(B);
                 cout.reserve_back(B);
-                add_init(cb_tmp, cb_ex, false);
+                add_tiles_init(cb_tmp, cb_ex, false);
                 for (uint32_t k0 = 0; k0 < B; k0 += 4) {
                     tile_regs_acquire();
                     for (uint32_t i = 0; i < 4; i++) {

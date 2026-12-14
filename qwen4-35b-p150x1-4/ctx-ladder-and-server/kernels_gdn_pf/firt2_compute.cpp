@@ -57,7 +57,7 @@ void kernel_main() {
         CircularBuffer cd(dst_cb);
         cd.reserve_back(4 * W);
         reconfig_data_format(src_cb, cb_w);
-        mul_init(src_cb, cb_w);
+        mul_tiles_init(src_cb, cb_w);
         for (uint32_t k = 0; k < ntaps; k += 2) {
             const uint32_t kk = (k + 1 < ntaps) ? 2 : 1;
             tile_regs_acquire();
@@ -210,7 +210,7 @@ void kernel_main() {
                     for (uint32_t j = 0; j < W; j++) {
                         matmul_tiles(cb_silu, cb_silu, j, j, 0);
                     }
-                    copy_init(cb_shift);
+                    copy_tile_init(cb_shift);
                     copy_tile(cb_shift, 0, 1);
                     mul_binary_tile_init();
                     mul_binary_tile(0, 1, 0);

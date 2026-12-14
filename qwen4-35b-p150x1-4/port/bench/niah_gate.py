@@ -5,8 +5,11 @@ import os, sys, json, time, traceback
 import numpy as np
 import torch
 
-sys.path.insert(0, "/w/stkd")
-sys.path.insert(0, "/w/stkd/bench")
+_HERE_B = os.path.dirname(os.path.abspath(__file__))
+_ROOT_B = os.path.dirname(_HERE_B)
+for _p in (_HERE_B, _ROOT_B, "/w/stkd", "/w/stkd/bench"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 import flash_tp as ft
 from flash_tp_dec import TPDecoder
 from flash_tp_moe2 import TPPrefillB
@@ -19,7 +22,8 @@ SEED = int(os.environ.get("NIAH_SEED", "1234"))
 NGEN = int(os.environ.get("NIAH_GEN", "400"))
 C = int(os.environ.get("C", "2048"))
 TAG = os.environ.get("TAG", "niah")
-OUTD = f"/out/trace/{TAG}"
+_OUT_ROOT = os.environ.get("Q4_CACHE_DIR", "/out")
+OUTD = f"{_OUT_ROOT}/trace/{TAG}"
 os.makedirs(OUTD, exist_ok=True)
 STOP = (248044, 248046)
 
@@ -36,7 +40,8 @@ def tok(lg):
 
 def main():
     t0 = time.time()
-    tk = Tokenizer.from_file("/models/qwen4/tokenizer-compat/tokenizer.json")
+    tok_path = os.environ.get("TOK") or os.path.join(ft.C_.MD, "tokenizer-compat", "tokenizer.json")
+    tk = Tokenizer.from_file(tok_path)
     ids, needles, _ = niah.build(tk, CTX - 512, SEED)
     say(f"prompt {len(ids)} tokens, 20 needles, seed {SEED}, dense {os.environ.get('PFL_DENSE_ATT', '0')}")
     mc = ft.MeshCtx(trace_mb=256)

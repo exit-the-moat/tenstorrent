@@ -28,7 +28,7 @@ void kernel_main() {
     g.wait_front(1);
     gs.reserve_back(1);
     tile_regs_acquire();
-    copy_init(cb_g);
+    copy_tile_init(cb_g);
     copy_tile(cb_g, 0, 0);
     sigmoid_tile_init();
     sigmoid_tile(0);
@@ -42,7 +42,7 @@ void kernel_main() {
 #endif
     v.wait_front(K);
 #ifdef COMB_NOSH
-    mul_bcast_scalar_init(cb_d, cb_v);
+    mul_tiles_bcast_scalar_init_short(cb_d, cb_v);
 #endif
     for (uint32_t i = 0; i < n; i++) {
         d.wait_front(K);
@@ -52,9 +52,9 @@ void kernel_main() {
         out.reserve_back(1);
         tile_regs_acquire();
 #ifndef COMB_NOSH
-        mul_bcast_scalar_init(cb_sh, cb_gs);
+        mul_tiles_bcast_scalar_init_short(cb_sh, cb_gs);
         mul_tiles_bcast_scalar(cb_sh, cb_gs, 0, 0, 0);
-        mul_bcast_scalar_init(cb_d, cb_v);
+        mul_tiles_bcast_scalar_init_short(cb_d, cb_v);
 #endif
         for (uint32_t j = 0; j < K; j++) {
             mul_tiles_bcast_scalar(cb_d, cb_v, j, j, 0);  // the FPU broadcast multiply accumulates into DST (BH)

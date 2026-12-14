@@ -120,7 +120,7 @@ void kernel_main() {
     sigmoid_tile_init();
     PLE_SIG_R(0);
     reconfig_data_format_srca(cb_mpv);
-    copy_init(cb_mpv);
+    copy_tile_init(cb_mpv);
     copy_tile(cb_mpv, 0, 1);
     MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::ple_prep_gvn_denom_r8, 0, VectorMode::RC_custom, EPS_BITS)));
     rsqrt_tile_init();

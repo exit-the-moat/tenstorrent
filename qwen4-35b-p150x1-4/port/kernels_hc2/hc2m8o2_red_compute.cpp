@@ -25,20 +25,20 @@ ALWI void sigmoid_rows07_tile(uint32_t idst) {
     MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_sigmoid, (false, DST_ACCUM_MODE, 4), idst, VectorMode::R));
 }
 ALWI void rsqrt_row0_tile(uint32_t idst) {
-    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_rsqrt, (APPROX, 2, DST_ACCUM_MODE, false), idst, VectorMode::R));
+    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_rsqrt, (APPROX, 2, DST_ACCUM_MODE, false, false), idst, VectorMode::R));
 }
 ALWI void mul_unary_rows07_tile(uint32_t idst, uint32_t param1) {
-    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_binop_with_scalar, (APPROX, MUL_UNARY, 4, DST_ACCUM_MODE), idst, VectorMode::R, param1));
+    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_binop_with_scalar, (APPROX, MUL_UNARY, 4), idst, VectorMode::R, param1));
 }
 ALWI void add_unary_row0_tile(uint32_t idst, uint32_t param1) {
-    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_binop_with_scalar, (APPROX, ADD_UNARY, 2, DST_ACCUM_MODE), idst, VectorMode::R, param1));
+    MATH(SFPU_UNARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_binop_with_scalar, (APPROX, ADD_UNARY, 2), idst, VectorMode::R, param1));
 }
 
 template <uint32_t CB_IN>
 static inline void sum_16_workers(CircularBuffer& csum, uint32_t nt0, uint32_t ncnt) {
     csum.reserve_back(ncnt);
     reconfig_data_format(CB_IN, CB_IN);
-    add_init(CB_IN, CB_IN, true);
+    add_tiles_init(CB_IN, CB_IN, true);
     pack_reconfig_data_format(cb_sum);
     tile_regs_acquire();
     for (uint32_t t = 0; t < ncnt; t++) {
@@ -57,7 +57,7 @@ static inline void scale_by_r(CircularBuffer& csum, CircularBuffer& cq, uint32_t
     csum.wait_front(ncnt);
     cq.reserve_back(ncnt);
     reconfig_data_format(cb_rrow, cb_sum);
-    mul_init(cb_sum, cb_rrow);
+    mul_tiles_init(cb_sum, cb_rrow);
     pack_reconfig_data_format(cb_q);
     tile_regs_acquire();
     for (uint32_t t = 0; t < ncnt; t++) mul_tiles(cb_sum, cb_rrow, t, 0, t);
@@ -112,7 +112,7 @@ void kernel_main() {
             cq.wait_front(4); cq123.wait_front(12);
             czlo.reserve_back(4);
             reconfig_data_format(cb_q123, cb_q);
-            add_init(cb_q, cb_q123, true);
+            add_tiles_init(cb_q, cb_q123, true);
             pack_reconfig_data_format(cb_zl_out);
             tile_regs_acquire();
             for (uint32_t t = 0; t < 4; t++) add_tiles(cb_q, cb_q123, t, t, t);
@@ -134,7 +134,7 @@ void kernel_main() {
             // zl[5..7] (3 tiles)
             czlo.reserve_back(3);
             reconfig_data_format(cb_q123, cb_q);
-            add_init(cb_q, cb_q123, true);
+            add_tiles_init(cb_q, cb_q123, true);
             pack_reconfig_data_format(cb_zl_out);
             tile_regs_acquire();
             for (uint32_t t = 0; t < 3; t++) add_tiles(cb_q, cb_q123, t, t, t);
@@ -148,7 +148,7 @@ void kernel_main() {
             // v (nt=8, index 3)
             if constexpr (COMBINE > 0) {
                 czlo.reserve_back(1);
-                add_init(cb_q, cb_q123, true);
+                add_tiles_init(cb_q, cb_q123, true);
                 tile_regs_acquire();
                 add_tiles(cb_q, cb_q123, 3, 3, 0);
                 add_tiles(cb_q123, cb_q123, 7, 11, 0);
@@ -174,7 +174,7 @@ void kernel_main() {
             cq.wait_front(1); cq123.wait_front(3);
             czlo.reserve_back(1);
             reconfig_data_format(cb_q123, cb_q);
-            add_init(cb_q, cb_q123, true);
+            add_tiles_init(cb_q, cb_q123, true);
             pack_reconfig_data_format(cb_zl_out);
             tile_regs_acquire();
             add_tiles(cb_q, cb_q123, 0, 0, 0);

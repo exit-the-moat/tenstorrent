@@ -19,7 +19,7 @@ void kernel_main() {
     constexpr uint32_t cb_out  = 1u;
 
     compute_kernel_hw_startup(cb_in, cb_out);
-    copy_init(cb_in);
+    copy_tile_init(cb_in);
 
     for (uint32_t job = cid; job < N_TOTAL; job += N_CORES) {
         cb_wait_front(cb_in, 1u);

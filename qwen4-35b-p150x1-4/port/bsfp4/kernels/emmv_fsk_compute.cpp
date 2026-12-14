@@ -132,7 +132,7 @@ inline void dec_col_fast(CircularBuffer& cw, CircularBuffer& cs, CircularBuffer&
     csb.reserve_back(NSO);
     pack_reconfig_data_format(cb_sb);
     reconfig_data_format_srca(cb_s);
-    copy_init(cb_s);
+    copy_tile_init(cb_s);
     tile_regs_acquire();
     for (uint32_t o = 0; o < NSO; o++) copy_tile(cb_s, o, o);
     tile_regs_commit();
@@ -149,7 +149,7 @@ inline void dec_col_fast(CircularBuffer& cw, CircularBuffer& cs, CircularBuffer&
         {BZ("DB");
         cwd.reserve_back(16);
         reconfig_data_format_srca(cb_w);
-        copy_init(cb_w);
+        copy_tile_init(cb_w);
         pack_reconfig_data_format(cb_wd);
         forced_exp(1);
         for (uint32_t s0 = 0; s0 < 16; s0 += 4) {
@@ -236,7 +236,7 @@ inline void fs_cphase() {
         tile_regs_acquire();
         for (uint32_t k = 0; k < KT_JOB; k++) mmf<MM_FID>(cb_a, cb_dec, a0 + k, k, 0);
         reconfig_data_format_srca(cb_g);
-        copy_init(cb_g);
+        copy_tile_init(cb_g);
         copy_tile(cb_g, 0, 1);
         MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bsd_gout_rows07, 0, VectorMode::RC_custom)));
         tile_regs_commit();
@@ -264,7 +264,7 @@ inline void fs_cact() {
     cg0.wait_front(1); cg1.wait_front(1); cu0.wait_front(1); cu1.wait_front(1);
     co.reserve_back(1);
     reconfig_data_format(cb_act_g1, cb_act_g0);
-    add_init(cb_act_g0, cb_act_g1);
+    add_tiles_init(cb_act_g0, cb_act_g1);
     tile_regs_acquire();
     add_tiles(cb_act_g0, cb_act_g1, 0, 0, 0);
     add_tiles(cb_act_u0, cb_act_u1, 0, 0, 1);
@@ -322,11 +322,11 @@ inline void fs_ccombine(uint32_t n) {
         for (uint32_t s0 = 0; s0 < 4; s0 += 2) {
             tile_regs_acquire();
             reconfig_data_format(cb_ci, cb_cys);
-            mul_init(cb_ci, cb_cys);
+            mul_tiles_init(cb_ci, cb_cys);
             mul_tiles(cb_ci, cb_cys, s0, 0, 0);
             mul_tiles(cb_ci, cb_cys, s0 + 1, 0, 1);
             reconfig_data_format_srca(cb_ch);
-            copy_init(cb_ch);
+            copy_tile_init(cb_ch);
             copy_tile(cb_ch, s0, 2);
             copy_tile(cb_ch, s0 + 1, 3);
             add_binary_tile_init();

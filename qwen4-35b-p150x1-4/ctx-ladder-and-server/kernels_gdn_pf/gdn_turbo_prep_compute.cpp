@@ -92,7 +92,7 @@ void kernel_main() {
             cvb.reserve_back(VT);
             ckb.reserve_back(KT);
             reconfig_data_format(cb_v, cb_beta); // srcA=bf16 (v/k), srcB=fp32 (beta)
-            mul_bcast_cols_init(cb_v, cb_beta);
+            mul_bcast_cols_init_short(cb_v, cb_beta);
 
             tile_regs_acquire();
             for (uint32_t j = 0; j < VT; j++) mul_tiles_bcast_cols(cb_v, cb_beta, j, 0, j);
@@ -165,13 +165,13 @@ void kernel_main() {
             clm.reserve_back(1);
             // all fp32 already configured
             tile_regs_acquire();
-            mul_bcast_cols_init(cb_const, cb_decay);
+            mul_bcast_cols_init_short(cb_const, cb_decay);
             mul_tiles_bcast_cols(cb_const, cb_decay, 2, 0, 0);  // DST0 = ones * decay_col = decay_i
-            mul_bcast_rows_init(cb_const, cb_tmp1);
+            mul_bcast_rows_init_short(cb_const, cb_tmp1);
             mul_tiles_bcast_rows(cb_const, cb_tmp1, 2, 0, 1);   // DST1 = ones * decay_row = decay_j
             sub_binary_tile_init();
             sub_binary_tile(0, 1, 0);                           // DST0 = decay_i - decay_j
-            copy_init(cb_const);
+            copy_tile_init(cb_const);
             copy_tile(cb_const, 1, 1);                          // DST1 = tril
             mul_binary_tile_init();
             mul_binary_tile(0, 1, 0);                           // zero upper triangle
@@ -201,11 +201,11 @@ void kernel_main() {
                 matmul_tiles(cb_kbeta, cb_k, j, j, 0); // DST0 = k_beta @ k^T
             }
             reconfig_data_format_srca(cb_lmask);  // srcA=fp32
-            copy_init(cb_lmask);
+            copy_tile_init(cb_lmask);
             copy_tile(cb_lmask, 0, 1);            // DST1 = L_mask
             mul_binary_tile_init();
             mul_binary_tile(0, 1, 0);             // DST0 = kk * L_mask
-            copy_init(cb_const);
+            copy_tile_init(cb_const);
             copy_tile(cb_const, 5, 2);            // DST2 = I - 1 (0 on diag, -1 elsewhere)
             mul_binary_tile_init();
             mul_binary_tile(0, 2, 0);             // DST0 = negN
@@ -223,7 +223,7 @@ void kernel_main() {
             TURBO_ZONE("tp_tinv");
             ct1.wait_front(1);
             cs1.reserve_back(4);
-            mul_init(cb_tmp1, cb_const);
+            mul_tiles_init(cb_tmp1, cb_const);
             tile_regs_acquire();
             mul_tiles(cb_tmp1, cb_const, 0, 4, 0); // DST0 = N4  (2->4 off-diag)
             mul_tiles(cb_tmp1, cb_const, 0, 6, 1); // DST1 = N8  (4->8 off-diag)
@@ -239,7 +239,7 @@ void kernel_main() {
             cs2.reserve_back(2);
             tile_regs_acquire();
             mul_tiles(cb_tmp1, cb_const, 0, 3, 0); // DST0 = D2 = negN * M2
-            copy_init(cb_const);
+            copy_tile_init(cb_const);
             copy_tile(cb_const, 0, 1);             // DST1 = I
             add_binary_tile_init();
             add_binary_tile(0, 1, 0);              // DST0 = B2 = I + D2
@@ -357,7 +357,7 @@ void kernel_main() {
             cdece.wait_front(1);
             cnkd.reserve_back(KT);
             // all fp32 already!
-            mul_bcast_cols_init(cb_kbeta, cb_decay_exp);
+            mul_bcast_cols_init_short(cb_kbeta, cb_decay_exp);
             negative_tile_init();
             tile_regs_acquire();
             for (uint32_t j = 0; j < KT; j++) {
@@ -384,7 +384,7 @@ void kernel_main() {
                 matmul_tiles(cb_q, cb_k, j, j, 0);
             }
             reconfig_data_format_srca(cb_lmask); // fp32
-            copy_init(cb_lmask);
+            copy_tile_init(cb_lmask);
             copy_tile(cb_lmask, 0, 1);
             mul_binary_tile_init();
             mul_binary_tile(0, 1, 0);
@@ -401,7 +401,7 @@ void kernel_main() {
             TURBO_ZONE("tp_qdecay");
             cqd.reserve_back(KT);
             reconfig_data_format(cb_q, cb_decay_exp); // srcA=bf16, srcB=fp32
-            mul_bcast_cols_init(cb_q, cb_decay_exp);
+            mul_bcast_cols_init_short(cb_q, cb_decay_exp);
             tile_regs_acquire();
             for (uint32_t j = 0; j < KT; j++) mul_tiles_bcast_cols(cb_q, cb_decay_exp, j, 0, j);
             tile_regs_commit();
@@ -418,7 +418,7 @@ void kernel_main() {
             cdecf.wait_front(2);
             cs1.reserve_back(KT);
             // srcA=bf16 (k), srcB=fp32 (decayfac) already configured!
-            mul_bcast_cols_init(cb_k, cb_decayfac);
+            mul_bcast_cols_init_short(cb_k, cb_decayfac);
             tile_regs_acquire();
             for (uint32_t j = 0; j < KT; j++) mul_tiles_bcast_cols(cb_k, cb_decayfac, j, 0, j);
             tile_regs_commit();
@@ -447,7 +447,7 @@ void kernel_main() {
             TURBO_ZONE("tp_dl");
             cdl.reserve_back(1);
             // srcA=fp32, srcB=fp32 already!
-            mul_bcast_cols_init(cb_const, cb_decayfac);
+            mul_bcast_cols_init_short(cb_const, cb_decayfac);
             tile_regs_acquire();
             mul_tiles_bcast_cols(cb_const, cb_decayfac, 0, 1, 0);
             tile_regs_commit();

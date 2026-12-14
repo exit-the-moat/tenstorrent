@@ -61,6 +61,14 @@ _lib = None
 def lib(path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "libbfpmv.so")):
     global _lib
     if _lib is None:
+        if not os.path.exists(path):
+            import subprocess
+            d_here = os.path.dirname(os.path.abspath(__file__))
+            c_p = os.path.join(d_here, "bfpmv.c")
+            if not os.access(d_here, os.W_OK):
+                path = "/tmp/libbfpmv.so"
+            if not os.path.exists(path) and os.path.exists(c_p):
+                subprocess.check_call(["gcc", "-O3", "-mavx2", "-mfma", "-fopenmp", "-shared", "-fPIC", c_p, "-o", path])
         _lib = ctypes.CDLL(path)
         P = ctypes.c_void_p
         _lib.bfp_mv.argtypes = [P, ctypes.c_int, ctypes.c_int, ctypes.c_int, P, P]

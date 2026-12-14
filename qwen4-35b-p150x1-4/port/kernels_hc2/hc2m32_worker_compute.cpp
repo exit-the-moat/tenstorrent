@@ -38,7 +38,7 @@ void kernel_main() {
             co.wait_front(NO);
             chm.reserve_back(4);
             pack_reconfig_data_format(cb_hm);
-            add_init(cb_o, cb_o, FUSE_INJ > 2);
+            add_tiles_init(cb_o, cb_o, FUSE_INJ > 2);
             tile_regs_acquire();
             for (uint32_t p = 0; p < FUSE_INJ; p += 2) {
                 for (uint32_t k = 0; k < 4; k++) add_tiles(cb_o, cb_o, p * 4 + k, (p + 1) * 4 + k, k);
@@ -54,7 +54,7 @@ void kernel_main() {
             cinjs.wait_front(1);
             csq.reserve_back(4);
             pack_reconfig_data_format(cb_sq);
-            mul_init(cb_hm, cb_injs);
+            mul_tiles_init(cb_hm, cb_injs);
             tile_regs_acquire();
             for (uint32_t k = 0; k < 4; k++) mul_tiles(cb_hm, cb_injs, k, 0, k);
             tile_regs_commit();
@@ -69,7 +69,7 @@ void kernel_main() {
             cinjs.wait_front(1);
             csq.reserve_back(4);
             pack_reconfig_data_format(cb_sq);
-            mul_init(cb_o, cb_injs);
+            mul_tiles_init(cb_o, cb_injs);
             tile_regs_acquire();
             for (uint32_t k = 0; k < 4; k++) mul_tiles(cb_o, cb_injs, k, 0, k);
             tile_regs_commit();
@@ -86,7 +86,7 @@ void kernel_main() {
         if constexpr (WRITE_H == 1) {
             CircularBuffer(cb_hw).reserve_back(4);
         }
-        add_init(cb_a, cb_sq, false);
+        add_tiles_init(cb_a, cb_sq, false);
         pack_reconfig_data_format(cb_hnew);
         tile_regs_acquire();
         for (uint32_t k = 0; k < 4; k++) add_tiles(cb_a, cb_sq, k, k, k);
@@ -112,7 +112,7 @@ void kernel_main() {
     {
         chm.reserve_back(4);
         pack_reconfig_data_format(cb_hm);
-        mul_init(cb_hcur, cb_n);
+        mul_tiles_init(cb_hcur, cb_n);
         tile_regs_acquire();
         for (uint32_t k = 0; k < 4; k++) mul_tiles(cb_hcur, cb_n, k, k, k);
         tile_regs_commit();
@@ -122,7 +122,7 @@ void kernel_main() {
         chm.push_back(4);
 
         csq.reserve_back(4);
-        mul_init(cb_hcur, cb_hcur);
+        mul_tiles_init(cb_hcur, cb_hcur);
         tile_regs_acquire();
         for (uint32_t k = 0; k < 4; k++) mul_tiles(cb_hcur, cb_hcur, k, k, k);
         tile_regs_commit();
@@ -241,7 +241,7 @@ void kernel_main() {
     {
         chmr.reserve_back(4);
         reconfig_data_format(cb_rb, cb_hm);
-        mul_init(cb_hm, cb_rb);
+        mul_tiles_init(cb_hm, cb_rb);
         pack_reconfig_data_format(cb_hmr);
         tile_regs_acquire();
         for (uint32_t j = 0; j < 4; j++) mul_tiles(cb_hm, cb_rb, j, 0, j);
@@ -258,7 +258,7 @@ void kernel_main() {
     chmr.wait_front(4);
     {
         cp2.reserve_back(4);
-        mul_init(cb_g, cb_hmr);
+        mul_tiles_init(cb_g, cb_hmr);
         pack_reconfig_data_format(cb_p2);
         tile_regs_acquire();
         for (uint32_t j = 0; j < 4; j++) mul_tiles(cb_g, cb_hmr, j, j, j);
@@ -279,7 +279,7 @@ void kernel_main() {
         {
             cm.reserve_back(4);
             reconfig_data_format(cb_rp, cb_p2);
-            add_init(cb_p2, cb_rp, true);
+            add_tiles_init(cb_p2, cb_rp, true);
             pack_reconfig_data_format(cb_mix);
             tile_regs_acquire();
             for (uint32_t i = 0; i < 4; i++) add_tiles(cb_p2, cb_rp, i, i, i);

@@ -54,7 +54,7 @@ void kernel_main() {
         // Compute cb_shgw = sigmoid(cb_shg) (1 tile -> 0.05 us!)
         cshg.wait_front(1);
         cshgw.reserve_back(1);
-        copy_init(cb_shg);
+        copy_tile_init(cb_shg);
         pack_reconfig_data_format(cb_shgw);
         tile_regs_acquire();
         copy_tile(cb_shg, 0, 0);

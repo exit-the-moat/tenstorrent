@@ -109,7 +109,7 @@ inline void dec_col(CircularBuffer& cw, CircularBuffer& cs, CircularBuffer& csb,
     csb.reserve_back(NSO);
     pack_reconfig_data_format(cb_sb);
     reconfig_data_format_srca(cb_s);
-    copy_init(cb_s);
+    copy_tile_init(cb_s);
     for (uint32_t o = 0; o < NSO; o++) {
         tile_regs_acquire();
         copy_tile(cb_s, o, 0);
@@ -147,7 +147,7 @@ inline void dec_col(CircularBuffer& cw, CircularBuffer& cs, CircularBuffer& csb,
         cw.wait_front(4);
         tile_regs_acquire();
         reconfig_data_format_srca(cb_w);
-        copy_init(cb_w);
+        copy_tile_init(cb_w);
         copy_tile(cb_w, 0, 0);
         copy_tile(cb_w, 1, 1);
         copy_tile(cb_w, 2, 2);
@@ -243,7 +243,7 @@ void kernel_main() {
             transpose_dest<true, true>(0);
             transpose_dest<true, true>(1);
             reconfig_data_format_srca(cb_g);
-            copy_init(cb_g);
+            copy_tile_init(cb_g);
             copy_tile(cb_g, 0, 2);
             MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bsd_gout2, 0, VectorMode::RC_custom)));
             silu_tile_init();

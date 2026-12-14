@@ -36,7 +36,7 @@ void kernel_main() {
         cb.wait_front(1);
         cbeta.reserve_back(1);
         reconfig_data_format_srca(cb_b);
-        copy_init(cb_b);
+        copy_tile_init(cb_b);
         pack_reconfig_data_format(cb_beta);
         tile_regs_acquire();
         copy_tile(cb_b, 0, 0);
@@ -44,7 +44,7 @@ void kernel_main() {
         sigmoid_tile(0);
         if constexpr (HAS_MASK) {
             reconfig_data_format_srca(cb_vmask);
-            copy_init(cb_vmask);
+            copy_tile_init(cb_vmask);
             copy_tile(cb_vmask, 0, 1);
             mul_binary_tile_init();
             mul_binary_tile(0, 1, 0);
@@ -60,7 +60,7 @@ void kernel_main() {
         ca.wait_front(1);
         csp.reserve_back(1);
         reconfig_data_format(cb_a, cb_dtb);
-        add_init(cb_a, cb_dtb);
+        add_tiles_init(cb_a, cb_dtb);
         tile_regs_acquire();
         add_tiles(cb_a, cb_dtb, 0, 0, 0);
         softplus_tile_init();
@@ -76,12 +76,12 @@ void kernel_main() {
         csp.wait_front(1);
         cg.reserve_back(1);
         reconfig_data_format(cb_sp, cb_aneg);
-        mul_init(cb_sp, cb_aneg);
+        mul_tiles_init(cb_sp, cb_aneg);
         tile_regs_acquire();
         mul_tiles(cb_sp, cb_aneg, 0, 0, 0);
         if constexpr (HAS_MASK) {
             reconfig_data_format_srca(cb_vmask);
-            copy_init(cb_vmask);
+            copy_tile_init(cb_vmask);
             copy_tile(cb_vmask, 0, 1);
             mul_binary_tile_init();
             mul_binary_tile(0, 1, 0);

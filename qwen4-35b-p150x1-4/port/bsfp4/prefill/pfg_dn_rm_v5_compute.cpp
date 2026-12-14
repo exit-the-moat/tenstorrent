@@ -124,7 +124,7 @@ inline void dec_col(CircularBuffer& cw, CircularBuffer& cs, CircularBuffer& csb,
     csb.reserve_back(NSO);
     pack_reconfig_data_format(cb_sb);
     reconfig_data_format_srca(cb_s);
-    copy_init(cb_s);
+    copy_tile_init(cb_s);
     tile_regs_acquire();
     for (uint32_t o = 0; o < NSO; o++) copy_tile(cb_s, o, o);
     tile_regs_commit();
@@ -165,7 +165,7 @@ inline void dec_col(CircularBuffer& cw, CircularBuffer& cs, CircularBuffer& csb,
             cw.wait_front(4);
             tile_regs_acquire();
             reconfig_data_format_srca(cb_w);
-            copy_init(cb_w);
+            copy_tile_init(cb_w);
             copy_tile(cb_w, 0, 0);
             copy_tile(cb_w, 1, 1);
             copy_tile(cb_w, 2, 2);

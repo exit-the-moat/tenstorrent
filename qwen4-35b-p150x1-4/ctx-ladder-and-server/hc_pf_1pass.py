@@ -395,7 +395,7 @@ def gr_rows_1pass(gr, h, o_prev=None, iv_prev=None, write_h=True, fid=None, sh_f
 
     fid = fid or os.environ.get("PFL_HC_1P_FID", os.environ.get("PFL_HC_FID", "HiFi2"))
     approx = int(os.environ.get("PFL_HC_1P_APPROX", "0"))
-    sig_mode = int(os.environ.get("PFL_HC_1P_SIGMODE", "3"))
+    sig_mode = int(os.environ.get("PFL_HC_1P_SIGMODE", "4"))
     sp_env = os.environ.get("PFL_HC_1P_SPLIT", "auto")
     if sp_env == "auto":
         g = dev.compute_with_storage_grid_size()

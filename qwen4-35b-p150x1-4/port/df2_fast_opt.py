@@ -759,8 +759,16 @@ class FastDFlash2Runner:
         self.pack_prep = os.environ.get("Q4_DF2_PACK_PREP", "0") == "1"
         self.c_walk = os.environ.get("Q4_DF2_C_WALK", "0") == "1"
         if self.c_walk:
-            import ctypes
-            libw = ctypes.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libple_fast.so"))
+            import ctypes, subprocess
+            d_here = os.path.dirname(os.path.abspath(__file__))
+            so_p = os.path.join(d_here, "libple_fast.so")
+            if not os.path.exists(so_p):
+                c_p = os.path.join(d_here, "ple_fast.c")
+                if not os.access(d_here, os.W_OK):
+                    so_p = "/tmp/libple_fast.so"
+                if not os.path.exists(so_p) and os.path.exists(c_p):
+                    subprocess.check_call(["gcc", "-O3", "-mavx2", "-mfma", "-pthread", "-shared", "-fPIC", c_p, "-o", so_p])
+            libw = ctypes.CDLL(so_p)
             libw.fast_walk_hproj.argtypes = [
                 ctypes.c_int, ctypes.c_int, ctypes.c_int,
                 ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,

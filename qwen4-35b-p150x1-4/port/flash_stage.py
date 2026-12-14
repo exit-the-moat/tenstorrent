@@ -23,7 +23,11 @@ def dram_used_gb(dev):
         from models.demos.blackhole.drama3.tt.device_check import dram_used_gb as _d
         return _d(dev)[0]
     except Exception:
-        return float("nan")
+        try:
+            v = ttnn.get_memory_view(dev, ttnn.BufferType.DRAM)
+            return v.num_banks * v.total_bytes_allocated_per_bank / 1e9
+        except Exception:
+            return float("nan")
 
 
 class PageCopy:

@@ -155,7 +155,7 @@ void kernel_main() {
         csb.reserve_back(NSO);
         pack_reconfig_data_format(cb_sb);
         reconfig_data_format_srca(cb_s);
-        copy_init(cb_s);
+        copy_tile_init(cb_s);
         for (uint32_t o = 0; o < NSO; o++) {
             tile_regs_acquire();
             copy_tile(cb_s, o, 0);
@@ -195,7 +195,7 @@ void kernel_main() {
                 csx.push_back(2);
                 tile_regs_acquire();
                 reconfig_data_format_srca(cb_w);
-                copy_init(cb_w);
+                copy_tile_init(cb_w);
                 copy_tile(cb_w, i, 0);
                 copy_tile(cb_w, i + 1, 1);
                 MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bs_lut2_mac, 0, VectorMode::RC_custom)));
@@ -223,7 +223,7 @@ void kernel_main() {
                 mmf<MathFidelity::LoFi>(cb_sb, cb_sel, (kt + 1) / 16, (kt + 1) % 16, 3);
 #endif
                 reconfig_data_format_srca(cb_w);
-                copy_init(cb_w);
+                copy_tile_init(cb_w);
 #ifndef PFX3_KEEPFE
                 forced_exp(1);
 #endif
@@ -257,7 +257,7 @@ void kernel_main() {
         {BZ("D2");
         reconfig_data_format_srca(cb_w);
         pack_reconfig_data_format(cb_v);
-        copy_init(cb_w);
+        copy_tile_init(cb_w);
         forced_exp(1);
         for (uint32_t c0 = 0; c0 < KT; c0 += 4) {
             cw.wait_front(4);
@@ -280,7 +280,7 @@ void kernel_main() {
         csb.reserve_back(NSO);
         pack_reconfig_data_format(cb_sb);
         reconfig_data_format_srca(cb_s);
-        copy_init(cb_s);
+        copy_tile_init(cb_s);
         for (uint32_t o = 0; o < NSO; o++) {
             tile_regs_acquire();
             copy_tile(cb_s, o, 0);
@@ -307,11 +307,11 @@ void kernel_main() {
             mmf<MathFidelity::LoFi>(cb_sb, cb_sel, kt / 16, kt % 16, 1);
 #endif
             reconfig_data_format_srca(cb_v);
-            copy_init(cb_v);
+            copy_tile_init(cb_v);
             copy_tile(cb_v, kt, 0);
 #ifdef PFX3_GKT
             reconfig_data_format_srca(cb_g);
-            copy_init(cb_g);
+            copy_tile_init(cb_g);
             copy_tile(cb_g, 0, 2);
             MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bsd_apply, 0, VectorMode::RC_custom)));
 #else
@@ -350,7 +350,7 @@ void kernel_main() {
         transpose_dest<true, true>(0);
 #ifndef PFX3_GKT
         reconfig_data_format_srca(cb_g);
-        copy_init(cb_g);
+        copy_tile_init(cb_g);
         copy_tile(cb_g, 0, 1);
         MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bsd_gout, 0, VectorMode::RC_custom)));
         cg.pop_front(1);

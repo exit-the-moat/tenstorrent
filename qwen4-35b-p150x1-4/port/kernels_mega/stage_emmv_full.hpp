@@ -1069,7 +1069,7 @@ FORCE_INLINE void run_compute(uint32_t rta_base, uint32_t crta_base) {
                 ctmp.wait_front(1);
                 csh.wait_front(1);
                 reconfig_data_format(cb_tmp, cb_sh);
-                add_init(cb_tmp, cb_sh);
+                add_tiles_init(cb_tmp, cb_sh);
                 tile_regs_acquire();
                 add_tiles(cb_tmp, cb_sh, 0, 0, 0);
                 tile_regs_commit();
@@ -1086,7 +1086,7 @@ FORCE_INLINE void run_compute(uint32_t rta_base, uint32_t crta_base) {
             if constexpr (HAS_SH == 1) {
                 csh.wait_front(1);
                 reconfig_data_format_srca(cb_sh);
-                copy_init(cb_sh);
+                copy_tile_init(cb_sh);
                 tile_regs_acquire();
                 copy_tile(cb_sh, 0, 0);
                 tile_regs_commit();

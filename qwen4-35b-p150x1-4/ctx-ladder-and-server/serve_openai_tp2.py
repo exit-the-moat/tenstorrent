@@ -34,9 +34,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 if os.path.isdir("/w") and "/w" not in sys.path:
-    sys.path.insert(0, "/w")
+    sys.path.append("/w")
 if os.path.isdir("/w/model") and "/w/model" not in sys.path:
-    sys.path.insert(0, "/w/model")
+    sys.path.append("/w/model")
 
 
 def _configure_env() -> tuple[int, str]:
@@ -68,6 +68,7 @@ def _configure_env() -> tuple[int, str]:
         "Q4_EMMV_BF4BF8": "1",
         "Q4_EMMV_BF_CACHE": "1",
         "Q4_EMMV_BF_FP32": "1",
+        "Q4_GQB": "0",
         "Q4_QSA_BSFP4": "0",
         "Q4_LMH_AMAX": "1",
         "Q4_LMH_TOPK": "0",
@@ -128,6 +129,7 @@ def _configure_env() -> tuple[int, str]:
         "PFL_HC_1PASS": "1",
         "PFL_HC_1P_FID": "LoFi",
         "PFL_HC_1P_BF4": "0",
+        "PFL_HC_1P_SIGMODE": "4",
         "PFL_HC_X_BF8": "1",
         "PFL_HC_XM_BF8": "1",
         "PFL_MOE_FAST": "1",
@@ -201,6 +203,13 @@ def _configure_env() -> tuple[int, str]:
             "PFL_EMB_DEV": "1",
             "PFL_EMB_FUSE": "1",
         })
+        if quant == "bf4_bf8":
+            # Native bf4_bf8 weights take ~28.3 GB on 1 card (~34.08 GB usable DRAM):
+            # use PFL_HC_FAST (avoids ~1 GB duplicate 1-pass HC cache) and 4096-token chunks so
+            # 64k paged bf8 KV + DFlash2 + Phase-4 prefill fit comfortably without DRAM OOM.
+            defaults["PFL_HC_1PASS"] = "0"
+            defaults["PFL_DENSE_MAX_LK"] = "4096"
+            defaults["PFL_GDN_MAXC"] = "4096"
     elif nd == 2:
         defaults.update({
             "FLASH_EPMODE": "ep2",
@@ -339,15 +348,29 @@ from prefix_tree_kv import (  # noqa: E402
 MODEL_ID = os.environ.get("SERVE_MODEL_ID", "qwen4-35b-a3b")
 HOST = os.environ.get("SERVE_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SERVE_PORT", "8089"))
-CHUNK = 8192
-PREFILL_BUCKETS = (512, 1024, 1536, 2048, 4096, 6144, 8192)
+CHUNK = int(os.environ.get("SERVE_CHUNK", "4096" if (ND == 1 and QUANT_MODE == "bf4_bf8") else "8192"))
+PREFILL_BUCKETS = tuple(b for b in (512, 1024, 1536, 2048, 4096, 6144, 8192) if b <= CHUNK)
 SERVE_MAX_CTX_RAW = os.environ.get("SERVE_MAX_CTX", "auto").strip().lower()
 DRAM_HEADROOM_GB = float(os.environ.get("SERVE_DRAM_HEADROOM_GB", "4.5"))
 MAX_CTX_CAP = int(os.environ.get("SERVE_MAX_CTX_CAP", "0"))
 DF2_MAXC = int(os.environ.get("DF2_MAXC", "768"))
 SEED_TAIL_N = int(os.environ.get("DF2_SEED_TAIL", "384"))
 PREFILL_CHUNK_THRESH = int(os.environ.get("SERVE_PREFILL_THRESH", "512"))
-TOK_PATH = os.environ.get("SERVE_TOK_PATH", "/w/ref/tok/tokenizer.json")
+def _resolve_tok_path() -> str:
+    env_p = os.environ.get("SERVE_TOK_PATH") or os.environ.get("TOK")
+    if env_p:
+        return env_p
+    for cand in (
+        os.path.join(C_.MD, "tokenizer-compat", "tokenizer.json"),
+        os.path.join(C_.MD, "tokenizer.json"),
+        "/models/qwen4/tokenizer-compat/tokenizer.json",
+        "/w/ref/tok/tokenizer.json",
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return os.path.join(C_.MD, "tokenizer-compat", "tokenizer.json")
+
+TOK_PATH = _resolve_tok_path()
 PREFIX_CACHE_ENABLED = os.environ.get("Q4_PREFIX_CACHE", "1") == "1"
 PREFIX_MAX_GDN_CKPTS = int(os.environ.get("Q4_PREFIX_MAX_GDN_CKPTS", "64"))
 PREFIX_MAX_PAGES_RAW = int(os.environ.get("Q4_PREFIX_MAX_PAGES", "0"))

@@ -31,7 +31,7 @@ void kernel_main() {
     g.wait_front(1);
     gs.reserve_back(1);
     tile_regs_acquire();
-    copy_init(cb_g);
+    copy_tile_init(cb_g);
     copy_tile(cb_g, 0, 0);
     sigmoid_tile_init();
     sigmoid_tile(0);
@@ -48,10 +48,10 @@ void kernel_main() {
         sh.wait_front(1);
         out.reserve_back(1);
         tile_regs_acquire();
-        mul_bcast_cols_init(cb_sh, cb_gs);
+        mul_bcast_cols_init_short(cb_sh, cb_gs);
         mul_tiles_bcast_cols(cb_sh, cb_gs, 0, 0, 0);
         for (uint32_t u = 0; u < U; u++) {
-            mul_bcast_cols_init(cb_d, cb_w);
+            mul_bcast_cols_init_short(cb_d, cb_w);
             mul_tiles_bcast_cols(cb_d, cb_w, u, u, 0);
         }
         tile_regs_commit();

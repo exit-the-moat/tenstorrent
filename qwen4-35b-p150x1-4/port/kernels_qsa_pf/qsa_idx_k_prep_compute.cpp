@@ -63,7 +63,7 @@ void kernel_main() {
         cpool.wait_front(4);
         csq.reserve_back(4);
         reconfig_data_format(cb_pool, cb_pool);
-        mul_init(cb_pool, cb_pool);
+        mul_tiles_init(cb_pool, cb_pool);
         tile_regs_acquire();
         for (uint32_t d = 0; d < 4; d++) mul_tiles(cb_pool, cb_pool, d, d, d);
         tile_regs_commit();
@@ -91,7 +91,7 @@ void kernel_main() {
 
         cr.wait_front(1);
         csq.reserve_back(4);
-        mul_init(cb_pool, cb_r);
+        mul_tiles_init(cb_pool, cb_r);
         tile_regs_acquire();
         for (uint32_t d = 0; d < 4; d++) mul_tiles(cb_pool, cb_r, d, 0, d);
         tile_regs_commit();
@@ -104,7 +104,7 @@ void kernel_main() {
 
         csq.wait_front(4);
         cxw.reserve_back(4);
-        mul_init(cb_sq, cb_ikn);
+        mul_tiles_init(cb_sq, cb_ikn);
         tile_regs_acquire();
         for (uint32_t d = 0; d < 4; d++) mul_tiles(cb_sq, cb_ikn, d, d, d);
         tile_regs_commit();
@@ -117,7 +117,7 @@ void kernel_main() {
         ccs.wait_front(4);
         cxw.wait_front(4);
         ctmp.reserve_back(4);
-        mul_init(cb_xw, cb_cs);
+        mul_tiles_init(cb_xw, cb_cs);
         tile_regs_acquire();
         mul_tiles(cb_xw, cb_cs, 0, 0, 0);
         mul_tiles(cb_xw, cb_cs, 1, 2, 1);
@@ -133,11 +133,11 @@ void kernel_main() {
         ctmp.wait_front(4);
         cout.reserve_back(4);
         tile_regs_acquire();
-        sub_init(cb_tmp, cb_tmp);
+        sub_tiles_init(cb_tmp, cb_tmp);
         sub_tiles(cb_tmp, cb_tmp, 0, 1, 0);
-        add_init(cb_tmp, cb_tmp);
+        add_tiles_init(cb_tmp, cb_tmp);
         add_tiles(cb_tmp, cb_tmp, 2, 3, 1);
-        copy_init(cb_xw);
+        copy_tile_init(cb_xw);
         copy_tile(cb_xw, 2, 2);
         copy_tile(cb_xw, 3, 3);
         tile_regs_commit();

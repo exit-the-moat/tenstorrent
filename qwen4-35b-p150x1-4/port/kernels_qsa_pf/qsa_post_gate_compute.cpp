@@ -28,7 +28,7 @@ void kernel_main() {
         cg.wait_front(8);
         csg.reserve_back(8);
         reconfig_data_format_srca(cb_g);
-        copy_init(cb_g);
+        copy_tile_init(cb_g);
         pack_reconfig_data_format(cb_sg);
         tile_regs_acquire();
         for (uint32_t d = 0; d < 8; d++) copy_tile(cb_g, d, d);
@@ -45,7 +45,7 @@ void kernel_main() {
         csg.wait_front(8);
         cout.reserve_back(8);
         reconfig_data_format(cb_o, cb_sg);
-        mul_init(cb_o, cb_sg);
+        mul_tiles_init(cb_o, cb_sg);
         pack_reconfig_data_format(cb_out);
         tile_regs_acquire();
         for (uint32_t d = 0; d < 8; d++) mul_tiles(cb_o, cb_sg, d, d, d);

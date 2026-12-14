@@ -3,8 +3,24 @@
 # shapes live here too. Unsupported features raise at import instead of silently using Flash-Next values.
 import json, os
 
-MD = os.environ.get("FLASH_MODEL") or os.environ.get("Q4_WEIGHTS", "/opt/llm/hf/qwen4-35b-a3b-fp8")
-ND = int(os.environ.get("FLASH_ND", "2"))               # cards (tensor / expert parallel): 1 or 2 (P2a: ND=1 = one card, all experts resident)
+def _default_model_dir():
+    for cand in ("/models/qwen4", "/models/Qwen4-35B-A3B-FP8", "/opt/llm/hf/qwen4-35b-a3b-fp8"):
+        if os.path.isfile(os.path.join(cand, "config.json")):
+            return cand
+    return "/opt/llm/hf/qwen4-35b-a3b-fp8"
+
+MD = os.environ.get("FLASH_MODEL") or os.environ.get("Q4_WEIGHTS") or _default_model_dir()
+def _default_nd():
+    if "FLASH_ND" in os.environ and os.environ["FLASH_ND"].strip():
+        return int(os.environ["FLASH_ND"])
+    vis = os.environ.get("TT_VISIBLE_DEVICES", "").strip()
+    if vis:
+        n = len([c for c in vis.split(",") if c.strip()])
+        if n in (1, 2, 4):
+            return n
+    return 2
+
+ND = _default_nd()               # cards (tensor / expert parallel): 1, 2, or 4 (inferred from TT_VISIBLE_DEVICES if FLASH_ND unset)
 assert ND in (1, 2, 4), f"FLASH_ND={ND}"
 
 _raw = json.load(open(os.path.join(MD, "config.json")))

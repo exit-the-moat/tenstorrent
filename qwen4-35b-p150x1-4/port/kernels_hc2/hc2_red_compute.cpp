@@ -44,7 +44,7 @@ ALWI void rsqrt_row01_tile(uint32_t idst) {
         DST_SYNC_MODE,
         DST_ACCUM_MODE,
         calculate_rsqrt,
-        (APPROX, 2, DST_ACCUM_MODE, false),
+        (APPROX, 2, DST_ACCUM_MODE, false, false),
         idst,
         VectorMode::R));
 }
@@ -54,7 +54,7 @@ ALWI void mul_unary_row01_tile(uint32_t idst, uint32_t param1) {
         DST_SYNC_MODE,
         DST_ACCUM_MODE,
         calculate_binop_with_scalar,
-        (APPROX, MUL_UNARY, 2, DST_ACCUM_MODE),
+        (APPROX, MUL_UNARY, 2),
         idst,
         VectorMode::R,
         param1));
@@ -65,7 +65,7 @@ ALWI void add_unary_row01_tile(uint32_t idst, uint32_t param1) {
         DST_SYNC_MODE,
         DST_ACCUM_MODE,
         calculate_binop_with_scalar,
-        (APPROX, ADD_UNARY, 2, DST_ACCUM_MODE),
+        (APPROX, ADD_UNARY, 2),
         idst,
         VectorMode::R,
         param1));

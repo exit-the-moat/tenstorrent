@@ -82,7 +82,7 @@ void kernel_main() {
         // D2: codes -> E2M1 (V^T tiles, bf16)
         reconfig_data_format_srca(cb_w);
         pack_reconfig_data_format(cb_v);
-        copy_init(cb_w);
+        copy_tile_init(cb_w);
         forced_exp(1);
         for (uint32_t c0 = 0; c0 < KT; c0 += 4) {
             cw.wait_front(4);
@@ -129,7 +129,7 @@ void kernel_main() {
             transpose_wh_init_short(cb_v);
             transpose_wh_tile(cb_v, kt, 0);
             reconfig_data_format_srca(cb_g);
-            copy_init(cb_g);
+            copy_tile_init(cb_g);
             copy_tile(cb_g, 0, 2);
             MATH((_llk_math_eltwise_unary_sfpu_params_(ckernel::sfpu::bsd_apply, 0, VectorMode::RC_custom)));
             tile_regs_commit();
