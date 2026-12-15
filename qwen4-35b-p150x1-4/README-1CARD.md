@@ -162,6 +162,8 @@ Expected highlights:
 
 The C helpers (`libple_fast.so`, `pf_fast_c.so`, etc.) auto-compile automatically on first import — no manual build step is needed.
 
+> **Why is the script named `serve_openai_tp2.py`?** It is a legacy filename kept for backwards compatibility from our initial 2-card server. It is now the **unified 1-, 2-, and 4-card server**: with `FLASH_ND=1` and `TT_VISIBLE_DEVICES=0`, it runs pure single-card mode (`ND=1`, zero TP2/Ethernet links).
+
 ### Option A — Lossless Native `bf4_bf8` + `bf8` Paged KV (Recommended for zero target weight requantization)
 
 ```bash
@@ -174,7 +176,8 @@ Q4_PREFIX_CACHE=1 \
 python3 -u /w/serve_openai_tp2.py
 ```
 
-- **First run:** Converts all 40 layers from `/models/qwen4` into `/out/bf4bf8_uni_bf4_bf8/` + `/out/ttcache_tp_nd1/` and JIT-compiles the Tensix kernels (**~10–12 minutes total** — progress prints every 8 layers `[bf4bf8] L00 ... L39`, this is normal and not a hang).
+- **Paged KV availability (Option A):** **`65,536` tokens total (`64 × 1024`-token shared `bf8` KV pages, `0.76 GiB` KV DRAM, `32.61 / 34.08 GiB` total card DRAM)**. Shared prefixes across turns/concurrent streams are stored **1×** in physical KV DRAM with tail-first LRU tree eviction; for more KV capacity on 1 card (~`360k` tokens / `352+` pages), use **Option B (`Q4_QUANT=bf4`)** below.
+- **First run:** Converts all 40 layers from `/models/qwen4` into `/out/bf4bf8_uni_bf4_bf8/` + `/out/ttcache_tp_nd1/` (~27 GiB on disk) and JIT-compiles the Tensix kernels (**~15 minutes total** from an empty `/out` — progress prints every 8 layers `[bf4bf8] L00 ... L39`, this is normal and not a hang).
 - **Warm restarts:** Reloads directly from `/out` (**~2–5 minutes** including pre-trace prefill warmup & startup self-test).
 - **Expected ready banner:**
   ```text
