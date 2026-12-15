@@ -9,10 +9,10 @@ This step-by-step guide walks through setting up, building caches, verifying mic
 
 Two 1-card serving precision profiles are supported out of the box (both use **`bf8` (`blk4_bf8`) KV cache** and **`bf8` QSA**):
 
-| Profile (`Q4_QUANT`) | Weights Precision | Auto Paged KV (`MAX_CTX`) | DRAM / Card | Prefill Chunk | Best For |
+| Profile (`Q4_QUANT`) | Weights Precision | Auto Paged KV (`MAX_CTX`) | DRAM / Card | Prefill Chunk | Accuracy Gates & Best For |
 |---|---|---:|---:|---:|---|
-| **`bf4_bf8`** (Lossless Native) | MoE gate/up `bf4`, MoE down `bf8`, dense GDN/PLE `bf8` (`HiFi2`) | **`65,536`** (`64 × 1024t` pages) | `32.61 / 34.08 GiB` | `4096` | Zero target weight requantization + `bf8` KV |
-| **`bf4`** (Pure `bf4` Turbo, `ND=1` default) | MoE `bf4_bf4` + dense `bf4` (`LoFi`), QSA & KV `bf8` | **`360,448+`** (`352+ × 1024t` pages) | `30.66 / 34.08 GiB` | `8192` | Long context (up to ~360k) + highest 1-card speed |
+| **`bf4`** (**Recommended 1-Card Default**) | MoE `bf4_bf4` + dense `bf4` (`LoFi`), **QSA & KV `bf8`** | **`360,448+`** (`352+ × 1024t` pages) | `~30.66 / 34.08 GB` | `8192` | GSM-60 **59/60**, `8k→64k` NIAH **4/4**; ~5.5× more paged KV + fastest 1-card speed |
+| **`bf4_bf8`** (Lossless Native) | MoE gate/up `bf4`, MoE down `bf8`, dense GDN/PLE `bf8` (`HiFi2`), **QSA & KV `bf8`** | **`65,536`** (`64 × 1024t` pages) | `32.61 / 34.08 GB` | `4096` | GSM-60 **58/60**, `8k→64k` NIAH **4/4**; zero target weight requantization |
 
 ---
 
@@ -164,28 +164,7 @@ The C helpers (`libple_fast.so`, `pf_fast_c.so`, etc.) auto-compile automaticall
 
 > **Why is the script named `serve_openai_tp2.py`?** It is a legacy filename kept for backwards compatibility from our initial 2-card server. It is now the **unified 1-, 2-, and 4-card server**: with `FLASH_ND=1` and `TT_VISIBLE_DEVICES=0`, it runs pure single-card mode (`ND=1`, zero TP2/Ethernet links).
 
-### Option A — Lossless Native `bf4_bf8` + `bf8` Paged KV (Recommended for zero target weight requantization)
-
-```bash
-Q4_QUANT=bf4_bf8 \
-SERVE_HOST=0.0.0.0 \
-SERVE_PORT=8089 \
-SERVE_MAX_CTX=auto \
-Q4_PAGED_LONG=1 \
-Q4_PREFIX_CACHE=1 \
-python3 -u /w/serve_openai_tp2.py
-```
-
-- **Paged KV availability (Option A):** **`65,536` tokens total (`64 × 1024`-token shared `bf8` KV pages, `0.76 GiB` KV DRAM, `32.61 / 34.08 GiB` total card DRAM)**. Shared prefixes across turns/concurrent streams are stored **1×** in physical KV DRAM with tail-first LRU tree eviction; for more KV capacity on 1 card (~`360k` tokens / `352+` pages), use **Option B (`Q4_QUANT=bf4`)** below.
-- **First run:** Converts all 40 layers from `/models/qwen4` into `/out/bf4bf8_uni_bf4_bf8/` + `/out/ttcache_tp_nd1/` (~27 GiB on disk) and JIT-compiles the Tensix kernels (**~15 minutes total** from an empty `/out` — progress prints every 8 layers `[bf4bf8] L00 ... L39`, this is normal and not a hang).
-- **Warm restarts:** Reloads directly from `/out` (**~2–5 minutes** including pre-trace prefill warmup & startup self-test).
-- **Expected ready banner:**
-  ```text
-  [q4-serve] Self-test OK | df2_greedy='...' | df2_sample='...'
-  [q4-serve] READY in ...s | ND=1 quant=bf4_bf8 | DRAM=32.61/34.08 GiB/card | MAX_CTX=65536 | Listening on 0.0.0.0:8089
-  ```
-
-### Option B — Pure `bf4` Turbo + `bf8` Paged KV (Up to ~360k context + fastest 1-card decode)
+### Option A — Pure `bf4` Turbo + `bf8` Paged KV (Recommended 1-Card Default)
 
 ```bash
 Q4_QUANT=bf4 \
@@ -197,8 +176,31 @@ Q4_PREFIX_CACHE=1 \
 python3 -u /w/serve_openai_tp2.py
 ```
 
-- **Expected ready banner:** `ND=1 quant=bf4 | DRAM=~30.66/34.08 GiB/card | MAX_CTX=360448 | Listening on 0.0.0.0:8089`.
-- Keeps **QSA & KV cache in `bfloat8_b` (`blk4_bf8`)** while quantizing MoE & dense projections to `bfloat4_b` (`LoFi`).
+- **Paged KV availability (Option A):** **`360,448+` tokens total (`352+ × 1024`-token shared `bf8` KV pages, `~4.0 GB` KV DRAM, `~30.66 / 34.08 GB` total card DRAM)** with `4.5+ GB` headroom, full `8,192`-token Phase-4 prefill chunks (`PFL_HC_1PASS=1`), and 1× shared prefix storage with tail-first LRU tree eviction.
+- **Quality & precision:** Keeps **QSA & KV cache in `bfloat8_b` (`blk4_bf8`)** while quantizing MoE & dense projections to `bfloat4_b` (`LoFi`). Passed **59/60 (98.3%) GSM-60**, **12/12 GSM-12**, **4/4 `8k→64k` NIAH**, and **20/20 1-card 8k NIAH**.
+- **First run:** Converts all 40 layers from `/models/qwen4` into `/out/bf4bf8_uni_bf4_bf4/` + `/out/ttcache_tp_nd1/` (~22 GB on disk) and JIT-compiles the Tensix kernels (**~12–15 minutes total** from an empty `/out` — progress prints every 8 layers `[bf4bf8] L00 ... L39`, this is normal and not a hang).
+- **Warm restarts:** Reloads directly from `/out` (**~2–4 minutes** including pre-trace prefill warmup & startup self-test).
+- **Expected ready banner:**
+  ```text
+  [q4-serve] Self-test OK | df2_greedy='...' | df2_sample='...'
+  [q4-serve] READY in ...s | ND=1 quant=bf4 | DRAM=~30.66/34.08 GiB/card | MAX_CTX=360448 | Listening on 0.0.0.0:8089
+  ```
+
+### Option B — Lossless Native `bf4_bf8` + `bf8` Paged KV (Zero Target Weight Requantization)
+
+```bash
+Q4_QUANT=bf4_bf8 \
+SERVE_HOST=0.0.0.0 \
+SERVE_PORT=8089 \
+SERVE_MAX_CTX=auto \
+Q4_PAGED_LONG=1 \
+Q4_PREFIX_CACHE=1 \
+python3 -u /w/serve_openai_tp2.py
+```
+
+- **Paged KV availability (Option B):** **`65,536` tokens total (`64 × 1024`-token shared `bf8` KV pages, `0.76 GB` KV DRAM, `32.61 / 34.08 GB` total card DRAM)** because `bf8` MoE down + `bf8` dense weights take `28.32 GB` (`31.17 GB` incl. DFlash2) on a single card. Uses `4,096`-token prefill chunks automatically to preserve DRAM headroom.
+- **First run / warm restart:** ~15 minutes cold from empty `/out` (~27 GB on disk in `/out/bf4bf8_uni_bf4_bf8/`), ~2–5 minutes warm.
+- **Expected ready banner:** `ND=1 quant=bf4_bf8 | DRAM=32.61/34.08 GiB/card | MAX_CTX=65536 | Listening on 0.0.0.0:8089`.
 
 *(Note: if your host has 32 GB RAM instead of 64+ GB, add `Q4_PLE_RAM_CACHE=0` to either command above.)*
 
