@@ -1,0 +1,33 @@
+{
+ "out": "/opt/h3img/out/t2i_2048_sp4_v2.png",
+ "size": "2048x2048",
+ "canvas": "2048x2048",
+ "tiles": 121,
+ "cards": [
+  "0",
+  "3",
+  "1",
+  "2"
+ ],
+ "batch": 16,
+ "card_stats": {
+  "0": {
+   "load_s": 0.09,
+   "run_s": 0.48
+  },
+  "3": {
+   "load_s": 0.38,
+   "run_s": 0.49
+  },
+  "1": {
+   "load_s": 0.32,
+   "run_s": 0.44
+  },
+  "2": {
+   "load_s": 0.33,
+   "run_s": 0.46
+  }
+ },
+ "stitch_save_s": 0.5,
+ "total_s": 4.93
+}

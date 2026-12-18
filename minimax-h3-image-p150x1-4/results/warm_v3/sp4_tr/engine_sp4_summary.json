@@ -1,0 +1,140 @@
+[
+ {
+  "bundle": "b_t2i_2048",
+  "size": "2048x2048",
+  "sp": 4,
+  "trace": true,
+  "rep": 0,
+  "refiner_s": 0.169,
+  "dit_s": 3.005,
+  "s_per_step": 0.501,
+  "steps_s": [
+   0.499,
+   0.496,
+   0.5,
+   0.503,
+   0.504,
+   0.503
+  ],
+  "vae_dev_s": 0.73,
+  "stitch_s": 0.163,
+  "png_save_s": 0.342,
+  "total_no_te_s": 4.457,
+  "img_per_hour": 807.7
+ },
+ {
+  "bundle": "b_t2i_2048",
+  "size": "2048x2048",
+  "sp": 4,
+  "trace": true,
+  "rep": 1,
+  "refiner_s": 0.168,
+  "dit_s": 3.016,
+  "s_per_step": 0.503,
+  "steps_s": [
+   0.497,
+   0.497,
+   0.502,
+   0.505,
+   0.508,
+   0.508
+  ],
+  "vae_dev_s": 0.73,
+  "stitch_s": 0.163,
+  "png_save_s": 0.0,
+  "total_no_te_s": 4.118,
+  "img_per_hour": 874.2
+ },
+ {
+  "bundle": "b_t2i_4736x3552",
+  "size": "4736x3552",
+  "sp": 4,
+  "trace": true,
+  "rep": 0,
+  "refiner_s": 0.238,
+  "dit_s": 9.717,
+  "s_per_step": 1.62,
+  "steps_s": [
+   1.506,
+   1.643,
+   1.642,
+   1.641,
+   1.637,
+   1.647
+  ],
+  "vae_dev_s": 2.852,
+  "stitch_s": 0.691,
+  "png_save_s": 1.305,
+  "total_no_te_s": 14.992,
+  "img_per_hour": 240.1
+ },
+ {
+  "bundle": "b_t2i_4736x3552",
+  "size": "4736x3552",
+  "sp": 4,
+  "trace": true,
+  "rep": 1,
+  "refiner_s": 0.169,
+  "dit_s": 9.739,
+  "s_per_step": 1.623,
+  "steps_s": [
+   1.503,
+   1.647,
+   1.644,
+   1.642,
+   1.65,
+   1.654
+  ],
+  "vae_dev_s": 2.859,
+  "stitch_s": 0.677,
+  "png_save_s": 0.0,
+  "total_no_te_s": 13.637,
+  "img_per_hour": 264.0
+ },
+ {
+  "bundle": "b_edit_4096",
+  "size": "4096x4096",
+  "sp": 4,
+  "trace": true,
+  "rep": 0,
+  "refiner_s": 1.068,
+  "dit_s": 11.32,
+  "s_per_step": 1.887,
+  "steps_s": [
+   1.773,
+   1.918,
+   1.896,
+   1.911,
+   1.911,
+   1.912
+  ],
+  "vae_dev_s": 2.508,
+  "stitch_s": 0.672,
+  "png_save_s": 1.116,
+  "total_no_te_s": 16.849,
+  "img_per_hour": 213.7
+ },
+ {
+  "bundle": "b_edit_4096",
+  "size": "4096x4096",
+  "sp": 4,
+  "trace": true,
+  "rep": 1,
+  "refiner_s": 1.06,
+  "dit_s": 11.314,
+  "s_per_step": 1.886,
+  "steps_s": [
+   1.771,
+   1.913,
+   1.913,
+   1.913,
+   1.898,
+   1.904
+  ],
+  "vae_dev_s": 2.519,
+  "stitch_s": 0.683,
+  "png_save_s": 0.0,
+  "total_no_te_s": 15.732,
+  "img_per_hour": 228.8
+ }
+]

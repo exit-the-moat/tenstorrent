@@ -1,0 +1,7 @@
+{
+ "m1": {"prompt": "Edit picture 1: keep the exact composition and the figures, but turn the scene into a snowy winter night with falling snow and cold blue moonlight. Painterly, cinematic. No text.",
+        "images": ["/mnt/nvme/qi21/edit/inputs/mv-dawn-climb.png"], "ref_resolution": 768, "width": 512, "height": 512, "seed": 21},
+ "m3": {"prompt": "In exactly the painterly, cinematic style of pictures 1, 2 and 3: a small workshop inside a castle tower at night, a workbench with four glowing green accelerator cards like lanterns, a window showing the teal moat. No text.",
+        "images": ["/mnt/nvme/qi21/edit/inputs/Ladderclimber.png", "/mnt/nvme/qi21/edit/inputs/Testbench.png", "/mnt/nvme/qi21/edit/inputs/Moatwatcher.png"],
+        "ref_resolution": 768, "width": 512, "height": 512, "seed": 23}
+}

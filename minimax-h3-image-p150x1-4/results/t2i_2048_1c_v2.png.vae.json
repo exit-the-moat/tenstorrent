@@ -1,0 +1,18 @@
+{
+ "out": "/opt/h3img/out/t2i_2048_1c_v2.png",
+ "size": "2048x2048",
+ "canvas": "2048x2048",
+ "tiles": 121,
+ "cards": [
+  "0"
+ ],
+ "batch": 16,
+ "card_stats": {
+  "0": {
+   "load_s": 0.08,
+   "run_s": 0.72
+  }
+ },
+ "stitch_save_s": 0.5,
+ "total_s": 1.59
+}

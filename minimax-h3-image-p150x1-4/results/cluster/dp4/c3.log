@@ -1,0 +1,20 @@
+10:45:20 [h3img] blocks 0..9 on card, 5.5s
+10:45:26 [h3img] blocks 0..19 on card, 11.3s
+10:45:32 [h3img] blocks 0..29 on card, 17.1s
+10:45:38 [h3img] blocks 0..39 on card, 22.9s
+10:45:43 [h3img] blocks 0..49 on card, 28.4s
+10:45:43 [h3img] weights on card in 28.4s (sp=1, w=BFLOAT8_B, ffn=BFLOAT8_B, fa=1:auto, pack_vj=1, fuse_ffn=0, preload=1)
+10:45:45 [engine] ALL resident (DiT + Refiner + MeshVAE) on sp=1 in 29.99s (trace=False)
+10:45:45 [h3img] PACK_VJ enabled: Nv_shard=4096 + L_shard=352 = 4448
+10:45:53 ENGINE_RUN {"bundle": "b_t2i_2048", "size": "2048x2048", "sp": 1, "trace": false, "rep": "warm0", "refiner_s": 1.004, "dit_s": 5.435, "s_per_step": 0.906, "steps_s": [0.834, 0.877, 0.925, 0.927, 0.934, 0.938], "vae_dev_s": 0.687, "stitch_s": 0.194, "png_save_s": 0.0, "total_no_te_s": 7.351, "img_per_hour": 489.8}
+10:46:00 ENGINE_RUN {"bundle": "b_t2i_2048", "size": "2048x2048", "sp": 1, "trace": false, "rep": 0, "refiner_s": 0.258, "dit_s": 5.471, "s_per_step": 0.912, "steps_s": [0.823, 0.894, 0.933, 0.936, 0.938, 0.947], "vae_dev_s": 0.646, "stitch_s": 0.183, "png_save_s": 0.354, "total_no_te_s": 6.931, "img_per_hour": 519.4}
+10:46:06 ENGINE_RUN {"bundle": "b_t2i_2048", "size": "2048x2048", "sp": 1, "trace": false, "rep": 1, "refiner_s": 0.25, "dit_s": 5.498, "s_per_step": 0.916, "steps_s": [0.799, 0.892, 0.945, 0.957, 0.958, 0.946], "vae_dev_s": 0.636, "stitch_s": 0.18, "png_save_s": 0.0, "total_no_te_s": 6.584, "img_per_hour": 546.8}
+10:46:13 ENGINE_RUN {"bundle": "b_t2i_2048", "size": "2048x2048", "sp": 1, "trace": false, "rep": 2, "refiner_s": 0.254, "dit_s": 5.502, "s_per_step": 0.917, "steps_s": [0.799, 0.895, 0.942, 0.95, 0.955, 0.962], "vae_dev_s": 0.648, "stitch_s": 0.191, "png_save_s": 0.0, "total_no_te_s": 6.615, "img_per_hour": 544.2}
+10:46:19 ENGINE_RUN {"bundle": "b_t2i_2048", "size": "2048x2048", "sp": 1, "trace": false, "rep": 3, "refiner_s": 0.257, "dit_s": 5.529, "s_per_step": 0.921, "steps_s": [0.799, 0.894, 0.951, 0.962, 0.959, 0.964], "vae_dev_s": 0.648, "stitch_s": 0.18, "png_save_s": 0.0, "total_no_te_s": 6.632, "img_per_hour": 542.8}
+10:46:19 [h3img] PACK_VJ enabled: Nv_shard=16448 + L_shard=352 = 16800
+10:46:52 ENGINE_RUN {"bundle": "b_t2i_4736x3552", "size": "4736x3552", "sp": 1, "trace": false, "rep": "warm0", "refiner_s": 0.25, "dit_s": 28.781, "s_per_step": 4.797, "steps_s": [4.516, 4.838, 4.85, 4.866, 4.856, 4.855], "vae_dev_s": 2.299, "stitch_s": 0.753, "png_save_s": 0.0, "total_no_te_s": 32.153, "img_per_hour": 112.0}
+10:47:25 ENGINE_RUN {"bundle": "b_t2i_4736x3552", "size": "4736x3552", "sp": 1, "trace": false, "rep": 0, "refiner_s": 0.259, "dit_s": 28.783, "s_per_step": 4.797, "steps_s": [4.539, 4.855, 4.854, 4.843, 4.855, 4.838], "vae_dev_s": 2.282, "stitch_s": 0.743, "png_save_s": 1.337, "total_no_te_s": 33.479, "img_per_hour": 107.5}
+10:47:57 ENGINE_RUN {"bundle": "b_t2i_4736x3552", "size": "4736x3552", "sp": 1, "trace": false, "rep": 1, "refiner_s": 0.273, "dit_s": 28.652, "s_per_step": 4.775, "steps_s": [4.529, 4.817, 4.817, 4.813, 4.827, 4.85], "vae_dev_s": 2.294, "stitch_s": 0.71, "png_save_s": 0.0, "total_no_te_s": 32.0, "img_per_hour": 112.5}
+10:48:29 ENGINE_RUN {"bundle": "b_t2i_4736x3552", "size": "4736x3552", "sp": 1, "trace": false, "rep": 2, "refiner_s": 0.263, "dit_s": 28.717, "s_per_step": 4.786, "steps_s": [4.532, 4.822, 4.845, 4.834, 4.849, 4.835], "vae_dev_s": 2.275, "stitch_s": 0.741, "png_save_s": 0.0, "total_no_te_s": 32.07, "img_per_hour": 112.3}
+10:49:01 ENGINE_RUN {"bundle": "b_t2i_4736x3552", "size": "4736x3552", "sp": 1, "trace": false, "rep": 3, "refiner_s": 0.258, "dit_s": 28.667, "s_per_step": 4.778, "steps_s": [4.52, 4.849, 4.819, 4.832, 4.828, 4.819], "vae_dev_s": 2.289, "stitch_s": 0.701, "png_save_s": 0.0, "total_no_te_s": 32.003, "img_per_hour": 112.5}
+10:49:01 ENGINE_ALL_DONE sp=1 runs=8

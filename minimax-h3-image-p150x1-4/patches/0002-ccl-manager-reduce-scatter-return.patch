@@ -1,0 +1,20 @@
+From: Exit the Moat <no-reply@exit-the-moat.com>
+Date: Mon, 14 Dec 2026 11:20:00 +0100
+Subject: [PATCH 2/2] Fix missing return in CCLManager.reduce_scatter_persistent_buffer
+
+CCLManager.reduce_scatter_persistent_buffer() called self.reduce_scatter(...)
+without returning the resulting tensor, breaking 4-card TP=4 persistent
+reduce-scatter callers such as Qwen3-VL-32B TeTP4.
+---
+diff --git a/models/tt_dit/parallel/manager.py b/models/tt_dit/parallel/manager.py
+--- a/models/tt_dit/parallel/manager.py
++++ b/models/tt_dit/parallel/manager.py
+@@ -523,7 +523,7 @@
+     def reduce_scatter_persistent_buffer(
+         self, tensor: ttnn.Tensor, /, *, dim: int, mesh_axis: int | None
+     ) -> ttnn.Tensor:
+-        self.reduce_scatter(tensor, dim=dim, mesh_axis=mesh_axis, use_persistent_buffer=True)
++        return self.reduce_scatter(tensor, dim=dim, mesh_axis=mesh_axis, use_persistent_buffer=True)
+ 
+     def reduce_scatter(
+         self,

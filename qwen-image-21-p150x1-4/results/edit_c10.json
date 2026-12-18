@@ -1,0 +1,10 @@
+{
+ "jobs": [
+  {
+   "name": "c10-gathering",
+   "seed": 30,
+   "images": "/mnt/nvme/qi21/edit/inputs/Ladderclimber.png,/mnt/nvme/qi21/edit/inputs/Testbench.png,/mnt/nvme/qi21/edit/inputs/Moatwatcher.png,/mnt/nvme/qi21/edit/inputs/Bridgebuilder.png,/mnt/nvme/qi21/edit/inputs/Pathfinder.png,/mnt/nvme/qi21/edit/inputs/Galaxyescaper.png,/mnt/nvme/qi21/edit/inputs/mv-four-lanterns.png,/mnt/nvme/qi21/edit/inputs/mv-kernel-key.png,/mnt/nvme/qi21/edit/inputs/mv-steep-gate.png,/mnt/nvme/qi21/edit/inputs/mv-golem-ghost.png",
+   "prompt": "Pictures 1 to 6 show the style and the characters of the castle world; pictures 7 to 10 show scenes from the same world. New picture in exactly this painterly, cinematic style: all the travellers from these pictures gathered on a wide stone bridge over the glowing teal moat at dawn, the castle behind them, four green lanterns hanging from the bridge, golden circuit traces in the stones. Wide 16:9 landscape composition. Absolutely no text, letters, logos or watermarks."
+  }
+ ]
+}

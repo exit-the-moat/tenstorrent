@@ -1,0 +1,24 @@
+QI21 weights ready 1.6s (wdtype bf8, sp=1)
+EncTT ready 3.6s (drop 14)
+load 11.6s
+2026-12-10 23:31:03.034 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (160, 4096, 6144) on 11x10 core grid; using default 2x8x8
+2026-12-10 23:31:03.071 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (160, 4096, 4096) on 11x10 core grid; using default 2x8x8
+2026-12-10 23:31:03.076 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (160, 4096, 12288) on 11x10 core grid; using default 2x8x8
+2026-12-10 23:31:03.086 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (160, 12288, 4096) on 11x10 core grid; using default 2x8x8
+moat s2: enc 0.15 prefix 0.16 denoise 5.5574 (0.6947 s/step) vae 6.28 total 12.81
+2026-12-10 23:31:15.846 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (320, 4096, 6144) on 11x10 core grid; using default 8x8x8
+2026-12-10 23:31:15.863 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (320, 4096, 4096) on 11x10 core grid; using default 8x8x8
+2026-12-10 23:31:15.868 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (320, 4096, 12288) on 11x10 core grid; using default 8x8x8
+2026-12-10 23:31:15.873 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (320, 12288, 4096) on 11x10 core grid; using default 8x8x8
+keyart s2: enc 0.13 prefix 0.103 denoise 5.8578 (0.7322 s/step) vae 1.41 total 8.16
+2026-12-10 23:31:24.016 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (96, 4096, 6144) on 11x10 core grid; using default 2x8x8
+2026-12-10 23:31:24.032 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (96, 4096, 4096) on 11x10 core grid; using default 2x8x8
+2026-12-10 23:31:24.036 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (96, 4096, 12288) on 11x10 core grid; using default 2x8x8
+2026-12-10 23:31:24.040 | WARNING  | models.tt_dit.utils.matmul:get_matmul_config:232 - No known best blocking for (M, K, N) = (96, 12288, 4096) on 11x10 core grid; using default 2x8x8
+portrait s12: enc 0.12 prefix 0.11 denoise 5.756 (0.7195 s/step) vae 1.44 total 8.07
+warm-up done
+moat s2: enc 0.08 prefix 0.077 denoise 5.6402 (0.705 s/step) vae 1.45 total 7.34
+keyart s2: enc 0.09 prefix 0.074 denoise 5.8669 (0.7334 s/step) vae 1.44 total 7.56
+portrait s12: enc 0.07 prefix 0.069 denoise 5.6764 (0.7095 s/step) vae 1.46 total 7.37
+RESULT {"tag": "cert_dp4_turbo_w0", "jobs": 3, "wall_s": 23.37, "images_per_hour": 462.05, "cfg": {"wdtype": "bf8", "mm_fid": "LoFi", "act8": true, "mm": "minimal", "swiglu_fused": true, "sdpa_fid": "HiFi2", "sdpa_q": 256, "sdpa_k": 512, "sdpa_exp_approx": false, "sdpa_math_approx": false, "att8": true, "attout8": false, "norm_fid": "HiFi4", "rope_fid": "HiFi2", "fp32_acc": true, "mm_blocks": {}, "fuse_qk": false, "qkv_split": false, "ln_fused": false, "mm_tuned": true, "fuse_res": false, "kvbuf": false, "pfx_nomask": true, "kv8": true, "fa_bf8": true, "fa_fid": "auto", "fa_exp_approx": true, "fa_mcast": "auto", "fa_concat_out": true, "fa_pfx": true, "fused_heads_k": true, "fused_ln_k": true, "qkv8": true, "res8": true, "swiglu_k": true, "pack_kv": false, "fa_sparse": 0.0, "fa_qchunk": 0, "fa_kchunk": 0, "mm_best_acc": true, "turbo": true}, "enc": "card", "vae": "card", "mean_total_s": 7.423, "mean_s_per_step": 0.716, "mean_enc_s": 0.081, "mean_vae_s": 1.448, "mean_prefix_s": 0.073, "mean_denoise_s": 5.728}
+DONE

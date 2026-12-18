@@ -1,0 +1,927 @@
+From: Exit the Moat <no-reply@exit-the-moat.com>
+Date: Mon, 14 Dec 2026 11:17:00 +0100
+Subject: [PATCH 1/2] MiniMax-H3-Image 50B DiT module (1c / SP=2 / SP=4, opt-in BF4 FFN & Sparse FA)
+
+Adds models/tt_dit/models/transformers/minimax_h3_image/ on top of the
+MiniMax-H3 (Episode 7) custom 110-core Blackhole kernels.
+---
+diff --git a/models/tt_dit/models/transformers/minimax_h3_image/__init__.py b/models/tt_dit/models/transformers/minimax_h3_image/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/models/tt_dit/models/transformers/minimax_h3_image/transformer_h3_image.py b/models/tt_dit/models/transformers/minimax_h3_image/transformer_h3_image.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/models/tt_dit/models/transformers/minimax_h3_image/transformer_h3_image.py
+@@ -0,0 +1,911 @@
++# SPDX-License-Identifier: Apache-2.0
++"""MiniMax-H3-Image Diffusion Transformer on 1/2/4 Blackhole p150a cards.
++
++Opt-in performance levers (new levers default OFF=0 until PCC/visual gated):
++  H3_FAST_NONSDPA=1   : tuned Blackhole 11x10 matmuls, fused heads, fused RMS+AdaLN, bf8 QKV/FF1-out
++  H3_CUSTOM_FA=1      : 110-core custom bfloat8_b FlashAttention (h3_fa_bf8)
++  H3_PRELOAD_MODS=1   : preload all 6 steps' [1,1,1,D] mod tensors once (eliminates 600 slices/step)
++  H3_FUSE_FFN_RMS=1   : fuse block k ff2 residual addcmul with block k+1 pre-attn rms_mod (49 passes saved)
++  H3_PACK_VJ=1        : concat [V|J] before qkv/out/ff1/ff2 + heads (eliminates duplicate weight reads!)
++  H3_FF1_ACT_BF8=1    : emit bfloat8_b from pre-FFN addcmul_rms_mod into ff1
++  H3_FFN_WDTYPE=bf4   : optional bfloat4_b weights on FFN (ff1/ff2)
++  H3_SDPA_SPARSE=0.35 : optional block-sparse FlashAttention (default 0 = dense)
++"""
++from __future__ import annotations
++
++import os
++import time
++
++import torch
++import ttnn
++
++from ....utils.matmul import get_matmul_config
++from ....utils.mochi import get_rot_transformation_mat
++from ....utils.tensor import prepare_for_fused_swiglu
++from ..minimax_h3.fused_heads import FusedH3Heads
++from ..minimax_h3.fused_rms_mod import FusedH3RmsMod
++from ..minimax_h3.h3_fa_bf8 import h3_fa_bf8
++from ..minimax_h3.h3_fa_bf8_sparse import h3_fa_bf8_sparse
++
++TILE = 32
++HID = 5376
++NH = 56
++HD = 128
++FFN = 14336
++ROT = 96
++NUM_PDD_HEADS = 6
++
++_ENV = os.environ.get
++
++
++def _pad(n, m=TILE):
++    return (n + m - 1) // m * m
++
++
++def _qk_perm():
++    p = torch.arange(HD)
++    p[0:ROT:2] = torch.arange(ROT // 2)
++    p[1:ROT:2] = torch.arange(ROT // 2, ROT)
++    return p
++
++
++QK_PERM = _qk_perm()
++
++
++def rope_tables(position_ids, rope_freq_dim=16, theta=10000.0):
++    inv = 1.0 / (theta ** (torch.arange(0, 2 * rope_freq_dim, 2, dtype=torch.float32) / (2 * rope_freq_dim)))
++    pos = position_ids.to(torch.float32)
++    f = pos.unsqueeze(-1) * inv.view(1, 1, -1)
++    f = torch.cat(f.unbind(1), dim=-1)
++    S = f.shape[0]
++    cos = torch.ones(S, HD)
++    sin = torch.zeros(S, HD)
++    c, s = f.cos(), f.sin()
++    cos[:, 0:ROT:2] = c
++    cos[:, 1:ROT:2] = c
++    sin[:, 0:ROT:2] = s
++    sin[:, 1:ROT:2] = s
++    return cos, sin
++
++
++class H3ImgConfig:
++    def __init__(self):
++        fid = {"lofi": ttnn.MathFidelity.LoFi, "hifi2": ttnn.MathFidelity.HiFi2, "hifi4": ttnn.MathFidelity.HiFi4}
++        dt = {"bf8": ttnn.bfloat8_b, "bf4": ttnn.bfloat4_b, "bf16": ttnn.bfloat16}
++        self.wdtype = dt[_ENV("H3_WDTYPE", "bf8")]
++        ffn_w = _ENV("H3_FFN_WDTYPE", "")
++        self.ffn_wdtype = dt[ffn_w] if ffn_w else self.wdtype
++        self.mm_fid = fid[_ENV("H3_MM_FID", "lofi")]
++        self.sdpa_fid = fid[_ENV("H3_SDPA_FID", "lofi")]
++        self.q_chunk = int(_ENV("H3_QCHUNK", "256"))
++        self.k_chunk = int(_ENV("H3_KCHUNK", "512"))
++        self.act_bf8_qkv = _ENV("H3_QKV_BF8", "1") == "1"
++
++        fast = _ENV("H3_FAST_NONSDPA", "1") == "1"
++        self.mm_fp32_acc = _ENV("H3_MM_FP32_ACC", "0" if fast else "1") == "1"
++        self.mm_tuned = _ENV("H3_MM_TUNED", "1" if fast else "0") == "1"
++        self.qkv_act_bf8 = _ENV("H3_QKV_ACT_BF8", "1" if fast else "0") == "1"
++        self.ff1_bf8_out = _ENV("H3_FF1_BF8_OUT", "1" if fast else "0") == "1"
++        self.fused_heads = _ENV("H3_FUSED_HEADS", "1" if fast else "0") == "1"
++        self.fused_rms = _ENV("H3_FUSED_RMS", "1" if fast else "0") == "1"
++
++        # New opt-in levers (default 0 until gated)
++        self.preload_mods = _ENV("H3_PRELOAD_MODS", "0") == "1"
++        self.fuse_ffn_rms = _ENV("H3_FUSE_FFN_RMS", "0") == "1"
++        self.pack_vj = _ENV("H3_PACK_VJ", "0") == "1"
++        self.ff1_act_bf8 = _ENV("H3_FF1_ACT_BF8", "0") == "1"
++
++        self.custom_fa = _ENV("H3_CUSTOM_FA", "1") == "1"
++        self.fa_qt = int(_ENV("H3_FA_QT", "8"))
++        fa_kt_s = _ENV("H3_FA_KT", "auto")
++        self.fa_kt = 0 if fa_kt_s == "auto" else int(fa_kt_s)
++        self.fa_mcast = _ENV("H3_FA_MCAST", "auto")
++        self.fa_exp_approx = _ENV("H3_FA_EXP_APPROX", "1") == "1"
++        self.sdpa_sparse = float(_ENV("H3_SDPA_SPARSE", "0"))
++        self.sdpa_sparse_first_blk = int(_ENV("H3_SDPA_SPARSE_FIRST_BLK", "1"))
++        self.sdpa_sparse_last_blk = int(_ENV("H3_SDPA_SPARSE_LAST_BLK", "49"))
++        self.sdpa_sparse_mode = _ENV("H3_SDPA_SPARSE_MODE", "col2")
++
++        self.sp = int(_ENV("H3_SP", "1"))
++        self.sp_attn = _ENV("H3_SP_ATTN", "ag" if self.custom_fa else "ring")
++        self.sp_links = int(_ENV("H3_SP_LINKS", "4" if self.sp == 2 else "2"))
++        self.sp_topology = _ENV("H3_SP_TOPOLOGY", "linear")
++        self.sp_shard_j_mode = _ENV("H3_SP_SHARD_J", "auto")
++        self.sp_fuse_kv_ag = _ENV("H3_SP_FUSE_KV_AG", "0") == "1"
++        self.cache_ro = _ENV("H3_CACHE_RO", "")
++        self.trace = _ENV("H3_TRACE", "0") == "1"
++
++
++class H3ImageTransformer:
++    def __init__(self, device, weights, cache_dir, nblocks=50, cfg=None, log=print, ccl_manager=None):
++        self.dev = device
++        self.W = weights
++        self.cache = cache_dir
++        os.makedirs(cache_dir, exist_ok=True)
++        self.nb = nblocks
++        self.cfg = cfg or H3ImgConfig()
++        self.log = log
++
++        mesh_ndev = device.get_num_devices() if hasattr(device, "get_num_devices") else 1
++        self.sp = max(self.cfg.sp, mesh_ndev)
++        self.sp_axis = 1
++        self.ccl = ccl_manager
++        if self.sp > 1 and self.ccl is None:
++            from ....parallel.manager import CCLManager
++            topo = ttnn.Topology.Ring if self.cfg.sp_topology == "ring" else ttnn.Topology.Linear
++            self.ccl = CCLManager(device, num_links=self.cfg.sp_links, topology=topo)
++
++        arch = device.arch()
++        self.ck_mm = ttnn.init_device_compute_kernel_config(
++            arch, math_fidelity=self.cfg.mm_fid, math_approx_mode=False,
++            fp32_dest_acc_en=self.cfg.mm_fp32_acc, packer_l1_acc=True,
++        )
++        self.ck_hi = ttnn.init_device_compute_kernel_config(
++            arch, math_fidelity=ttnn.MathFidelity.HiFi4, math_approx_mode=False,
++            fp32_dest_acc_en=True, packer_l1_acc=True,
++        )
++        self.ck_norm = ttnn.init_device_compute_kernel_config(
++            arch, math_fidelity=ttnn.MathFidelity.HiFi4, math_approx_mode=False,
++            fp32_dest_acc_en=True, packer_l1_acc=False,
++        )
++        self.ck_sdpa = ttnn.init_device_compute_kernel_config(
++            arch, math_fidelity=self.cfg.sdpa_fid, math_approx_mode=False, fp32_dest_acc_en=False,
++        )
++        self.grid = device.compute_with_storage_grid_size()
++        self.sdpa_cfg = ttnn.SDPAProgramConfig(
++            compute_with_storage_grid_size=self.grid,
++            q_chunk_size=self.cfg.q_chunk, k_chunk_size=self.cfg.k_chunk, exp_approx_mode=False,
++        )
++        self.ring_sdpa_grid = ttnn.CoreCoord(max(1, self.grid.x - 1), self.grid.y)
++        self.ring_sdpa_cfg = ttnn.SDPAProgramConfig(
++            compute_with_storage_grid_size=self.ring_sdpa_grid,
++            q_chunk_size=self.cfg.q_chunk, k_chunk_size=self.cfg.k_chunk, exp_approx_mode=False,
++        )
++
++        self.trans_mat = self._from_torch_rep(get_rot_transformation_mat(), ttnn.bfloat16)
++        self.fused_heads_op = FusedH3Heads(device, self.trans_mat) if self.cfg.fused_heads else None
++        self.fused_rms_op = FusedH3RmsMod(device) if self.cfg.fused_rms else None
++
++        self.prof = {} if _ENV("H3_PROF") == "1" else None
++        self._pt = None
++        self.blocks = []
++        t0 = time.time()
++        for i in range(nblocks):
++            self.blocks.append(self._load_block(i))
++            if i % 10 == 9:
++                log(f"[h3img] blocks 0..{i} on card, {time.time() - t0:.1f}s")
++        self._load_io()
++        log(f"[h3img] weights on card in {time.time() - t0:.1f}s "
++            f"(sp={self.sp}, w={str(self.cfg.wdtype).split('.')[-1]}, ffn={str(self.cfg.ffn_wdtype).split('.')[-1]}, "
++            f"fa={int(self.cfg.custom_fa)}:{self.cfg.fa_mcast}, pack_vj={int(self.cfg.pack_vj)}, "
++            f"fuse_ffn={int(self.cfg.fuse_ffn_rms)}, preload={int(self.cfg.preload_mods)})")
++
++    # ---------------- mesh tensor helpers ----------------
++    def _from_torch_rep(self, tensor, dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT):
++        if self.sp > 1:
++            return ttnn.from_torch(
++                tensor, dtype=dtype, layout=layout, device=self.dev,
++                mesh_mapper=ttnn.ReplicateTensorToMesh(self.dev),
++            )
++        return ttnn.from_torch(tensor, dtype=dtype, layout=layout, device=self.dev)
++
++    def _from_torch_shard_v(self, tensor, dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT):
++        if self.sp > 1:
++            return ttnn.from_torch(
++                tensor, dtype=dtype, layout=layout, device=self.dev,
++                mesh_mapper=ttnn.ShardTensor2dMesh(self.dev, mesh_shape=(1, self.sp), dims=(None, 2)),
++            )
++        return ttnn.from_torch(tensor, dtype=dtype, layout=layout, device=self.dev)
++
++    def _to_torch_shard_v(self, tensor):
++        if self.sp > 1:
++            return ttnn.to_torch(
++                tensor,
++                mesh_composer=ttnn.ConcatMesh2dToTensor(self.dev, mesh_shape=(1, self.sp), dims=(0, 2)),
++            )
++        return ttnn.to_torch(tensor)
++
++    def _to_torch_rep0(self, tensor):
++        if self.sp > 1:
++            return ttnn.to_torch(ttnn.get_device_tensors(tensor)[0])
++        return ttnn.to_torch(tensor)
++
++    # ---------------- weight cache ----------------
++    def _tt(self, name, make, dtype):
++        fn = f"{name}.{str(dtype).split('.')[-1]}.tensorbin"
++        if self.cfg.cache_ro:
++            ro_path = os.path.join(self.cfg.cache_ro, fn)
++            if os.path.exists(ro_path):
++                return ttnn.load_tensor(ro_path, device=self.dev)
++        path = os.path.join(self.cache, fn)
++        if os.path.exists(path):
++            return ttnn.load_tensor(path, device=self.dev)
++        t = ttnn.from_torch(make(), dtype=dtype, layout=ttnn.TILE_LAYOUT)
++        ttnn.dump_tensor(path, t)
++        if self.sp > 1:
++            ttnn.deallocate(t)
++            return ttnn.load_tensor(path, device=self.dev)
++        return ttnn.to_device(t, self.dev)
++
++    def _load_block(self, i):
++        W, p = self.W, f"transformer_blocks.{i}."
++        wd = self.cfg.wdtype
++        fwd = self.cfg.ffn_wdtype
++        bf = ttnn.bfloat16
++
++        def qkv():
++            q = W.get(p + "attn.to_q.weight").float().view(NH, HD, HID)[:, QK_PERM].reshape(NH * HD, HID)
++            k = W.get(p + "attn.to_k.weight").float().view(NH, HD, HID)[:, QK_PERM].reshape(NH * HD, HID)
++            v = W.get(p + "attn.to_v.weight").float()
++            return torch.cat([q, k, v], 0).T.contiguous()
++
++        return {
++            "qkv": self._tt(f"b{i}.qkv", qkv, wd),
++            "out": self._tt(f"b{i}.out", lambda: W.get(p + "attn.to_out.0.weight").float().T.contiguous(), wd),
++            "ff1": self._tt(f"b{i}.ff1", lambda: prepare_for_fused_swiglu(
++                W.get(p + "ff.net.0.proj.weight").float().T.contiguous(), ndev=1), fwd),
++            "ff2": self._tt(f"b{i}.ff2", lambda: W.get(p + "ff.net.2.weight").float().T.contiguous(), fwd),
++            "qn": self._tt(f"b{i}.qn", lambda: W.get(p + "attn.norm_q.weight").float()[QK_PERM].reshape(1, -1), bf),
++            "kn": self._tt(f"b{i}.kn", lambda: W.get(p + "attn.norm_k.weight").float()[QK_PERM].reshape(1, -1), bf),
++        }
++
++    def _load_io(self):
++        W = self.W
++        f32 = ttnn.float32
++        self.io = {
++            "pin_w": self._tt("proj_in.w", lambda: W.get("proj_in.weight").float().T.contiguous(), f32),
++            "pin_b": self._tt("proj_in.b", lambda: W.get("proj_in.bias").float().reshape(1, -1), f32),
++            "pout_w": [
++                self._tt(f"pdd_out{s}.w", lambda s=s: W.get(f"pdd_proj_out.{s}.weight").float().T.contiguous(), f32)
++                for s in range(NUM_PDD_HEADS)
++            ],
++            "pout_b": [
++                self._tt(f"pdd_out{s}.b", lambda s=s: W.get(f"pdd_proj_out.{s}.bias").float().reshape(1, -1), f32)
++                for s in range(NUM_PDD_HEADS)
++            ],
++        }
++
++    # ---------------- request setup ----------------
++    def setup_request(self, layout):
++        Nv = layout["v_pos"].shape[0]
++        L = layout["j_pos"].shape[0]
++        self.Nv, self.L = Nv, L
++        # Pad V to sp*TILE (and also to TILE when pack_vj=1 on sp=1 so concat([hv, hj]) is 100% tile-aligned!)
++        if self.sp > 1:
++            self.Nv_total_pad = _pad(Nv, self.sp * TILE)
++        elif self.cfg.pack_vj:
++            self.Nv_total_pad = _pad(Nv, TILE)
++        else:
++            self.Nv_total_pad = Nv
++        self.Nv_shard = self.Nv_total_pad // self.sp
++
++        sj_mode = self.cfg.sp_shard_j_mode
++        can_shard_j = self.sp > 1 and self.cfg.sp_attn == "ag" and self.cfg.custom_fa
++        # When pack_vj=1 on sp>1, always shard J too: keeps M_shard minimal (1120 vs 1376 at 2048^2 = -22% step time!)
++        self.shard_j = can_shard_j and (self.cfg.pack_vj or sj_mode == "1" or (sj_mode == "auto" and L > 512))
++        if self.shard_j:
++            self.L_total_pad = _pad(L, self.sp * TILE)
++        elif self.cfg.pack_vj:
++            self.L_total_pad = _pad(L, TILE)
++        else:
++            self.L_total_pad = L
++        self.L_shard = self.L_total_pad // self.sp if self.shard_j else self.L_total_pad
++        self.j_single_mod = layout.get("j_single_mod", False)
++        self.pack_vj = self.cfg.pack_vj and self.cfg.custom_fa
++
++        cv, sv = rope_tables(layout["v_pos"])
++        cj, sj = rope_tables(layout["j_pos"])
++
++        if self.Nv_total_pad > Nv:
++            cv_p = torch.ones(self.Nv_total_pad, HD)
++            sv_p = torch.zeros(self.Nv_total_pad, HD)
++            cv_p[:Nv], sv_p[:Nv] = cv, sv
++            cv, sv = cv_p, sv_p
++
++        if self.L_total_pad > L:
++            cj_p = torch.ones(self.L_total_pad, HD)
++            sj_p = torch.zeros(self.L_total_pad, HD)
++            cj_p[:L], sj_p[:L] = cj, sj
++            cj, sj = cj_p, sj_p
++
++        self.cos_v = self._from_torch_shard_v(cv.view(1, 1, self.Nv_total_pad, HD))
++        self.sin_v = self._from_torch_shard_v(sv.view(1, 1, self.Nv_total_pad, HD))
++        if self.shard_j:
++            self.cos_j = self._from_torch_shard_v(cj.view(1, 1, self.L_total_pad, HD))
++            self.sin_j = self._from_torch_shard_v(sj.view(1, 1, self.L_total_pad, HD))
++            if not self.j_single_mod:
++                oh_in = layout["j_onehot"].float()
++                oh_p = torch.zeros(self.L_total_pad, oh_in.shape[-1], dtype=torch.float32)
++                oh_p[:L] = oh_in
++                self.j_onehot = self._from_torch_shard_v(oh_p.view(1, 1, self.L_total_pad, -1))
++            else:
++                self.j_onehot = None
++        else:
++            self.cos_j = self._from_torch_rep(cj.view(1, 1, self.L_total_pad, HD))
++            self.sin_j = self._from_torch_rep(sj.view(1, 1, self.L_total_pad, HD))
++            if self.j_single_mod:
++                self.j_onehot = None
++            else:
++                oh_in = layout["j_onehot"].float()
++                oh_p = torch.zeros(self.L_total_pad, oh_in.shape[-1], dtype=torch.float32)
++                oh_p[:L] = oh_in
++                self.j_onehot = self._from_torch_rep(oh_p.view(1, 1, self.L_total_pad, -1))
++
++        if self.pack_vj:
++            self.cos_vj = ttnn.concat([self.cos_v, self.cos_j], dim=2)
++            self.sin_vj = ttnn.concat([self.sin_v, self.sin_j], dim=2)
++            self.log(f"[h3img] PACK_VJ enabled: Nv_shard={self.Nv_shard} + L_shard={self.L_shard} = {self.Nv_shard + self.L_shard}")
++        else:
++            self.cos_vj = None
++            self.sin_vj = None
++
++    def _t(self, label=None):
++        if self.prof is None:
++            return
++        ttnn.synchronize_device(self.dev)
++        now = time.time()
++        if label is not None and self._pt is not None:
++            self.prof[label] = self.prof.get(label, 0.0) + now - self._pt
++        self._pt = now
++
++    def _mm_cfg(self, M, K, N, swiglu=False, act_bf8=False):
++        if not self.cfg.mm_tuned or self.cfg.mm_fp32_acc:
++            return get_matmul_config(M, K, N, self.grid)
++        Mt = (M + TILE - 1) // TILE
++        if Mt <= 16:
++            mb, kb, nb, sh, sw = (2, 8, 8, 2, 4)
++        elif Mt <= 48:
++            # Swept winners for M=1120..1536 (2048^2 SP=4)
++            if K == 5376 and N == 21504:
++                mb, kb, nb, sh, sw = (12, 8, 8, 2, 4) if Mt >= 12 else (8, 8, 8, 2, 4)
++            elif K == 7168 and N == 5376:
++                mb, kb, nb, sh, sw = (8, 8, 8, 2, 4)
++            elif swiglu:
++                mb, kb, nb, sh, sw = (4, 8, 12, 2, 4)
++            elif K == 14336 and N == 5376:
++                mb, kb, nb, sh, sw = (4, 12, 8, 2, 4)
++            else:
++                mb, kb, nb, sh, sw = (4, 8, 8, 2, 4)
++        elif Mt <= 256:
++            # Swept winners for M=2240..4800 (2048^2 1c/SP2 & 16 MP SP4)
++            if K == 5376 and N == 21504:
++                mb, kb, nb, sh, sw = (8, 6, 12, 2, 4)
++            elif swiglu:
++                mb, kb, nb, sh, sw = (8, 6, 12, 2, 4)
++            elif K == 14336 and N == 5376:
++                mb, kb, nb, sh, sw = (8, 8, 8, 2, 4)
++            else:
++                mb, kb, nb, sh, sw = (8, 8, 8, 2, 4)
++        else:
++            # Swept winners for M=8416..16800 (16 MP 1c/SP2)
++            if K == 5376 and N == 21504:
++                mb, kb, nb, sh, sw = (8, 6, 12, 2, 4)
++            elif K == 7168 and N == 5376:
++                mb, kb, nb, sh, sw = (8, 8, 12, 2, 4)
++            elif swiglu:
++                mb, kb, nb, sh, sw = (6, 8, 12, 2, 4)
++            elif K == 14336 and N == 5376:
++                mb, kb, nb, sh, sw = (12, 8, 12, 2, 4)
++            else:
++                mb, kb, nb, sh, sw = (8, 8, 12, 2, 4)
++        return ttnn.MinimalMatmulConfig(
++            M_block_size=mb, K_block_size=kb, N_block_size=nb,
++            subblock_h=sh, subblock_w=sw, compute_with_storage_grid_size=self.grid,
++        )
++
++    def _mm(self, x, w, bias=None, dtype=ttnn.bfloat16, ck=None, swiglu=False):
++        M, K, N = x.padded_shape[-2], x.padded_shape[-1], w.padded_shape[-1]
++        cfg = self._mm_cfg(M, K, N, swiglu=swiglu, act_bf8=(x.dtype == ttnn.bfloat8_b))
++        return ttnn.experimental.minimal_matmul(
++            input_tensor=x, weight_tensor=w, bias_tensor=bias, config=cfg,
++            compute_kernel_config=ck or self.ck_mm, dtype=dtype, fuse_swiglu=swiglu,
++        )
++
++    def _mm_addcmul(self, x, w, residual, gate):
++        M, K, N = x.padded_shape[-2], x.padded_shape[-1], w.padded_shape[-1]
++        cfg = self._mm_cfg(M, K, N, swiglu=False, act_bf8=(x.dtype == ttnn.bfloat8_b))
++        if w.dtype == ttnn.bfloat16:
++            return ttnn.experimental.dit_minimal_matmul_addcmul_fused(
++                x, w, 1.0, residual, gate, bias_tensor=None, config=cfg,
++                compute_kernel_config=self.ck_mm, dtype=ttnn.bfloat16,
++            )
++        y = self._mm(x, w)
++        out = ttnn.addcmul(residual, y, gate)
++        ttnn.deallocate(y)
++        return out
++
++    def _rms(self, x, w=None, b=None, eps=1e-5):
++        return ttnn.experimental.dit_rms_norm_unary_fused(
++            x, weight=w, bias=b, epsilon=eps, compute_kernel_config=self.ck_norm
++        )
++
++    def _heads(self, qkv, qn, kn, cos, sin):
++        if self.fused_heads_op is not None:
++            odt = ttnn.bfloat8_b if self.cfg.act_bf8_qkv else ttnn.bfloat16
++            q, k, v = self.fused_heads_op(qkv, qn, kn, cos, sin, out_dtype=odt)
++            ttnn.deallocate(qkv)
++            return q, k, v
++        q, k, v = ttnn.experimental.nlp_create_qkv_heads(
++            qkv, num_heads=NH, num_kv_heads=NH, transpose_k_heads=False, memory_config=ttnn.DRAM_MEMORY_CONFIG
++        )
++        ttnn.deallocate(qkv)
++        q2 = self._rms(q, qn)
++        ttnn.deallocate(q)
++        k2 = self._rms(k, kn)
++        ttnn.deallocate(k)
++        q3 = ttnn.experimental.rotary_embedding_llama(q2, cos, sin, self.trans_mat, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(q2)
++        k3 = ttnn.experimental.rotary_embedding_llama(k2, cos, sin, self.trans_mat, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(k2)
++        if self.cfg.act_bf8_qkv:
++            q3b, k3b, vb = (ttnn.typecast(t, ttnn.bfloat8_b) for t in (q3, k3, v))
++            self.free([q3, k3, v])
++            return q3b, k3b, vb
++        return q3, k3, v
++
++    def _use_sparse_blk(self, blk_idx):
++        return (
++            0.0 < self.cfg.sdpa_sparse < 1.0
++            and blk_idx >= self.cfg.sdpa_sparse_first_blk
++            and blk_idx < self.cfg.sdpa_sparse_last_blk
++        )
++
++    def _fa_params(self):
++        mcast = self.cfg.fa_mcast
++        kt = self.cfg.fa_kt
++        if mcast == "auto":
++            if self.Nv > 8000:
++                mcast = "col2" if self.Nv_shard <= 6000 else "row11"
++            else:
++                mcast = "col5" if self.Nv_shard <= 1500 else "col2"
++        if kt == 0:
++            kt = 32 if self.Nv > 8000 else 24
++        return mcast, kt
++
++    def _ag_kv_pair(self, k, v):
++        if self.cfg.sp_fuse_kv_ag:
++            # Fuse K and V along head dim (dim=1: 56+56=112) -> 1 CCL AllGather instead of 2!
++            kv = ttnn.concat([k, v], dim=1)
++            kv_full = self.ccl.all_gather_persistent_buffer(kv, dim=2, mesh_axis=self.sp_axis)
++            ttnn.deallocate(kv)
++            S_full = kv_full.shape[2]
++            k_full = ttnn.slice(kv_full, [0, 0, 0, 0], [1, NH, S_full, HD])
++            v_full = ttnn.slice(kv_full, [0, NH, 0, 0], [1, 2 * NH, S_full, HD])
++            return k_full, v_full
++        return (
++            self.ccl.all_gather_persistent_buffer(k, dim=2, mesh_axis=self.sp_axis),
++            self.ccl.all_gather_persistent_buffer(v, dim=2, mesh_axis=self.sp_axis),
++        )
++
++    def _sdpa(self, qv, kv, vv, qj, kj, vj, blk_idx=0):
++        fa_mcast, fa_kt = self._fa_params()
++        if self.sp == 1:
++            if self.cfg.custom_fa and qv.dtype == ttnn.bfloat8_b:
++                if self._use_sparse_blk(blk_idx):
++                    return h3_fa_bf8_sparse(
++                        self.dev, qv, kv, vv, qj, kj, vj,
++                        keep_ratio=self.cfg.sdpa_sparse,
++                        q_chunk_tiles=self.cfg.fa_qt, k_chunk_tiles=fa_kt,
++                        mcast_mode=self.cfg.sdpa_sparse_mode, use_mcast=(self.cfg.sdpa_sparse_mode != "none"),
++                        exp_approx=self.cfg.fa_exp_approx,
++                        math_fidelity="LoFi" if self.cfg.sdpa_fid == ttnn.MathFidelity.LoFi else "HiFi2",
++                        logical_nk_v=self.Nv, logical_nk_j=self.L,
++                    )
++                return h3_fa_bf8(
++                    self.dev, qv, kv, vv, qj, kj, vj,
++                    q_chunk_tiles=self.cfg.fa_qt, k_chunk_tiles=fa_kt,
++                    mcast_mode=fa_mcast, use_mcast=(fa_mcast != "none"),
++                    exp_approx=self.cfg.fa_exp_approx,
++                    math_fidelity="LoFi" if self.cfg.sdpa_fid == ttnn.MathFidelity.LoFi else "HiFi2",
++                    logical_nk_v=self.Nv, logical_nk_j=self.L,
++                )
++            return ttnn.transformer.joint_scaled_dot_product_attention(
++                qv, kv, vv, qj, kj, vj, joint_strategy="rear",
++                program_config=self.sdpa_cfg, compute_kernel_config=self.ck_sdpa,
++            )
++        mode = self.cfg.sp_attn
++        if mode == "ag":
++            kv_full, vv_full = self._ag_kv_pair(kv, vv)
++            if self.cfg.custom_fa and qv.dtype == ttnn.bfloat8_b:
++                if self.shard_j:
++                    kj_full, vj_full = self._ag_kv_pair(kj, vj)
++                else:
++                    kj_full, vj_full = kj, vj
++                if self._use_sparse_blk(blk_idx):
++                    ov, oj = h3_fa_bf8_sparse(
++                        self.dev, qv, kv_full, vv_full, qj, kj_full, vj_full,
++                        keep_ratio=self.cfg.sdpa_sparse,
++                        q_chunk_tiles=self.cfg.fa_qt, k_chunk_tiles=fa_kt,
++                        mcast_mode=self.cfg.sdpa_sparse_mode, use_mcast=(self.cfg.sdpa_sparse_mode != "none"),
++                        exp_approx=self.cfg.fa_exp_approx,
++                        math_fidelity="LoFi" if self.cfg.sdpa_fid == ttnn.MathFidelity.LoFi else "HiFi2",
++                        logical_nk_v=self.Nv, logical_nk_j=self.L,
++                    )
++                else:
++                    ov, oj = h3_fa_bf8(
++                        self.dev, qv, kv_full, vv_full, qj, kj_full, vj_full,
++                        q_chunk_tiles=self.cfg.fa_qt, k_chunk_tiles=fa_kt,
++                        mcast_mode=fa_mcast, use_mcast=(fa_mcast != "none"),
++                        exp_approx=self.cfg.fa_exp_approx,
++                        math_fidelity="LoFi" if self.cfg.sdpa_fid == ttnn.MathFidelity.LoFi else "HiFi2",
++                        logical_nk_v=self.Nv, logical_nk_j=self.L,
++                    )
++                if self.cfg.sp_fuse_kv_ag:
++                    self.free([kv_full, vv_full])
++                    if self.shard_j:
++                        self.free([kj_full, vj_full])
++                return ov, oj
++        raise ValueError(f"Unsupported H3_SP_ATTN={mode!r}")
++
++    def block(self, i, xv, xj, mv, mj, hv_pre=None, hj_pre=None, mv_next=None, mj_next=None):
++        """Run block i. Optionally consumes pre-normed (hv_pre, hj_pre) and produces (hv_next, hj_next) via FFN+RMS fusion."""
++        blk = self.blocks[i]
++        A1v, B1v, G1v, A2v, B2v, G2v = mv
++        A1j, B1j, G1j, A2j, B2j, G2j = mj
++        ff1_dt = ttnn.bfloat8_b if self.cfg.ff1_bf8_out else ttnn.bfloat16
++        qkv_dt = ttnn.bfloat8_b if self.cfg.qkv_act_bf8 else ttnn.bfloat16
++        ff1_in_dt = ttnn.bfloat8_b if self.cfg.ff1_act_bf8 else ttnn.bfloat16
++        fuse_next = self.cfg.fuse_ffn_rms and (self.fused_rms_op is not None) and (mv_next is not None)
++
++        self._t()
++        # 1. Pre-attention RMSNorm + AdaLN
++        if hv_pre is not None:
++            hv = hv_pre
++        elif self.fused_rms_op is not None:
++            hv = self.fused_rms_op.rms_mod(xv, A1v, B1v, out_dtype=qkv_dt)
++        else:
++            hv = self._rms(xv, A1v, B1v)
++            if self.cfg.qkv_act_bf8:
++                hv8 = ttnn.typecast(hv, ttnn.bfloat8_b)
++                ttnn.deallocate(hv)
++                hv = hv8
++
++        if hj_pre is not None:
++            hj = hj_pre
++        elif self.j_single_mod and self.fused_rms_op is not None:
++            hj = self.fused_rms_op.rms_mod(xj, A1j, B1j, out_dtype=qkv_dt)
++        elif self.j_single_mod:
++            hj = self._rms(xj, A1j, B1j)
++            if self.cfg.qkv_act_bf8:
++                hj8 = ttnn.typecast(hj, ttnn.bfloat8_b)
++                ttnn.deallocate(hj)
++                hj = hj8
++        else:
++            nj = self._rms(xj)
++            hj = ttnn.addcmul(B1j, nj, A1j)
++            ttnn.deallocate(nj)
++            if self.cfg.qkv_act_bf8:
++                hj8 = ttnn.typecast(hj, ttnn.bfloat8_b)
++                ttnn.deallocate(hj)
++                hj = hj8
++
++        # 2. QKV + Heads + RoPE (packed [V|J] or separate)
++        if self.pack_vj:
++            hvj = ttnn.concat([hv, hj], dim=2)
++            self.free([hv, hj])
++            qkv_vj = self._mm(hvj, blk["qkv"])
++            ttnn.deallocate(hvj)
++            self._t("vj_norm_qkv")
++            q_vj, k_vj, v_vj = self._heads(qkv_vj, blk["qn"], blk["kn"], self.cos_vj, self.sin_vj)
++            nvs, ls = self.Nv_shard, self.L_shard
++            qv = ttnn.slice(q_vj, [0, 0, 0, 0], [1, NH, nvs, HD])
++            qj = ttnn.slice(q_vj, [0, 0, nvs, 0], [1, NH, nvs + ls, HD])
++            kv = ttnn.slice(k_vj, [0, 0, 0, 0], [1, NH, nvs, HD])
++            kj = ttnn.slice(k_vj, [0, 0, nvs, 0], [1, NH, nvs + ls, HD])
++            vv = ttnn.slice(v_vj, [0, 0, 0, 0], [1, NH, nvs, HD])
++            vj = ttnn.slice(v_vj, [0, 0, nvs, 0], [1, NH, nvs + ls, HD])
++            self.free([q_vj, k_vj, v_vj])
++            self._t("vj_heads_rope")
++        else:
++            qkv_v = self._mm(hv, blk["qkv"])
++            ttnn.deallocate(hv)
++            self._t("v_norm_qkv")
++            qv, kv, vv = self._heads(qkv_v, blk["qn"], blk["kn"], self.cos_v, self.sin_v)
++            self._t("v_heads_rope")
++            qkv_j = self._mm(hj, blk["qkv"])
++            ttnn.deallocate(hj)
++            qj, kj, vj = self._heads(qkv_j, blk["qn"], blk["kn"], self.cos_j, self.sin_j)
++            self._t("j_attn_in")
++
++        # 3. SDPA
++        ov, oj = self._sdpa(qv, kv, vv, qj, kj, vj, blk_idx=i)
++        self._t("sdpa")
++        self.free([qv, kv, vv, qj, kj, vj])
++
++        # 4. Out proj + residual + pre-FFN RMSNorm+AdaLN
++        if self.pack_vj:
++            ovj = ttnn.concat([ov, oj], dim=2)
++            self.free([ov, oj])
++            ovj2 = ttnn.experimental.nlp_concat_heads(ovj, memory_config=ttnn.DRAM_MEMORY_CONFIG)
++            ttnn.deallocate(ovj)
++            avj = self._mm(ovj2, blk["out"])
++            ttnn.deallocate(ovj2)
++            nvs, ls = self.Nv_shard, self.L_shard
++            av = ttnn.slice(avj, [0, 0, 0, 0], [1, 1, nvs, HID])
++            aj = ttnn.slice(avj, [0, 0, nvs, 0], [1, 1, nvs + ls, HID])
++            ttnn.deallocate(avj)
++            hv, xv2 = self.fused_rms_op.addcmul_rms_mod(xv, av, G1v, A2v, B2v, out_dtype=ff1_in_dt)
++            self.free([av, xv])
++            if self.j_single_mod and self.fused_rms_op is not None:
++                hj, xj2 = self.fused_rms_op.addcmul_rms_mod(xj, aj, G1j, A2j, B2j, out_dtype=ff1_in_dt)
++                self.free([aj, xj])
++            else:
++                xj2 = ttnn.addcmul(xj, aj, G1j)
++                self.free([aj, xj])
++                nj = self._rms(xj2)
++                hj = ttnn.addcmul(B2j, nj, A2j)
++                ttnn.deallocate(nj)
++                if self.cfg.ff1_act_bf8:
++                    hj8 = ttnn.typecast(hj, ttnn.bfloat8_b)
++                    ttnn.deallocate(hj)
++                    hj = hj8
++            self._t("vj_out")
++        else:
++            ov2 = ttnn.experimental.nlp_concat_heads(ov, memory_config=ttnn.DRAM_MEMORY_CONFIG)
++            ttnn.deallocate(ov)
++            oj2 = ttnn.experimental.nlp_concat_heads(oj, memory_config=ttnn.DRAM_MEMORY_CONFIG)
++            ttnn.deallocate(oj)
++            if self.fused_rms_op is not None and blk["out"].dtype != ttnn.bfloat16:
++                av = self._mm(ov2, blk["out"])
++                ttnn.deallocate(ov2)
++                hv, xv2 = self.fused_rms_op.addcmul_rms_mod(xv, av, G1v, A2v, B2v, out_dtype=ff1_in_dt)
++                self.free([av, xv])
++            else:
++                xv2 = self._mm_addcmul(ov2, blk["out"], xv, G1v)
++                self.free([ov2, xv])
++                hv = self._rms(xv2, A2v, B2v)
++            self._t("v_out")
++            aj = self._mm(oj2, blk["out"])
++            ttnn.deallocate(oj2)
++            if self.j_single_mod and self.fused_rms_op is not None:
++                hj, xj2 = self.fused_rms_op.addcmul_rms_mod(xj, aj, G1j, A2j, B2j, out_dtype=ff1_in_dt)
++                self.free([aj, xj])
++            else:
++                xj2 = ttnn.addcmul(xj, aj, G1j)
++                self.free([aj, xj])
++                if self.j_single_mod:
++                    hj = self._rms(xj2, A2j, B2j)
++                else:
++                    nj = self._rms(xj2)
++                    hj = ttnn.addcmul(B2j, nj, A2j)
++                    ttnn.deallocate(nj)
++                if self.cfg.ff1_act_bf8:
++                    hj8 = ttnn.typecast(hj, ttnn.bfloat8_b)
++                    ttnn.deallocate(hj)
++                    hj = hj8
++            self._t("j_out")
++
++        # 5. FFN + residual (+ optional fused next-block pre-attention RMSNorm+AdaLN!)
++        hv_next, hj_next = None, None
++        if self.pack_vj:
++            hvj = ttnn.concat([hv, hj], dim=2)
++            self.free([hv, hj])
++            f1 = self._mm(hvj, blk["ff1"], dtype=ff1_dt, swiglu=True)
++            ttnn.deallocate(hvj)
++            f2 = self._mm(f1, blk["ff2"])
++            ttnn.deallocate(f1)
++            nvs, ls = self.Nv_shard, self.L_shard
++            fv2 = ttnn.slice(f2, [0, 0, 0, 0], [1, 1, nvs, HID])
++            fj2 = ttnn.slice(f2, [0, 0, nvs, 0], [1, 1, nvs + ls, HID])
++            ttnn.deallocate(f2)
++            if fuse_next:
++                hv_next, xv3 = self.fused_rms_op.addcmul_rms_mod(xv2, fv2, G2v, mv_next[0], mv_next[1], out_dtype=qkv_dt)
++                self.free([fv2, xv2])
++                if self.j_single_mod and mj_next is not None:
++                    hj_next, xj3 = self.fused_rms_op.addcmul_rms_mod(xj2, fj2, G2j, mj_next[0], mj_next[1], out_dtype=qkv_dt)
++                    self.free([fj2, xj2])
++                else:
++                    xj3 = ttnn.addcmul(xj2, fj2, G2j)
++                    self.free([fj2, xj2])
++            else:
++                xv3 = ttnn.addcmul(xv2, fv2, G2v)
++                self.free([fv2, xv2])
++                xj3 = ttnn.addcmul(xj2, fj2, G2j)
++                self.free([fj2, xj2])
++            self._t("vj_ffn")
++        else:
++            f1v = self._mm(hv, blk["ff1"], dtype=ff1_dt, swiglu=True)
++            ttnn.deallocate(hv)
++            fv2 = self._mm(f1v, blk["ff2"])
++            ttnn.deallocate(f1v)
++            if fuse_next:
++                hv_next, xv3 = self.fused_rms_op.addcmul_rms_mod(xv2, fv2, G2v, mv_next[0], mv_next[1], out_dtype=qkv_dt)
++                self.free([fv2, xv2])
++            else:
++                xv3 = ttnn.addcmul(xv2, fv2, G2v)
++                self.free([fv2, xv2])
++            self._t("v_ffn")
++
++            f1j = self._mm(hj, blk["ff1"], dtype=ff1_dt, swiglu=True)
++            ttnn.deallocate(hj)
++            fj2 = self._mm(f1j, blk["ff2"])
++            ttnn.deallocate(f1j)
++            if fuse_next and self.j_single_mod and mj_next is not None:
++                hj_next, xj3 = self.fused_rms_op.addcmul_rms_mod(xj2, fj2, G2j, mj_next[0], mj_next[1], out_dtype=qkv_dt)
++                self.free([fj2, xj2])
++            else:
++                xj3 = ttnn.addcmul(xj2, fj2, G2j)
++                self.free([fj2, xj2])
++            self._t("j_ffn")
++
++        if self.cfg.fuse_ffn_rms:
++            return xv3, xj3, hv_next, hj_next
++        return xv3, xj3
++
++    # ---------------- modulation management ----------------
++    def preload_step_mods(self, tv_all, tj_all):
++        """Upload & slice all nb blocks' [1,1,1,D] mods ONCE (zero slices inside 50-block loop!)."""
++        nb = tv_all.shape[0]
++        tv_dev = self._from_torch_rep(tv_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16))
++        mv_list = [
++            [ttnn.slice(tv_dev, [0, 0, k * 6 + m, 0], [1, 1, k * 6 + m + 1, HID]) for m in range(6)]
++            for k in range(nb)
++        ]
++        ttnn.deallocate(tv_dev)
++        if self.j_single_mod:
++            tj_dev = self._from_torch_rep(tj_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16))
++            mj_list = [
++                [ttnn.slice(tj_dev, [0, 0, k * 6 + m, 0], [1, 1, k * 6 + m + 1, HID]) for m in range(6)]
++                for k in range(nb)
++            ]
++            ttnn.deallocate(tj_dev)
++            return mv_list, mj_list
++        # Edit mode: keep compact [nb*32, 6*HID] on device and matmul per block
++        K = tj_all.shape[1]
++        tj = torch.zeros(nb, 32, 6 * HID, dtype=torch.bfloat16)
++        tj[:, :K] = tj_all.reshape(nb, K, 6 * HID).to(torch.bfloat16)
++        tj_dev = self._from_torch_rep(tj.reshape(1, 1, nb * 32, 6 * HID))
++        return mv_list, tj_dev
++
++    def upload_step_mods(self, tv_all, tj_all):
++        nb = tv_all.shape[0]
++        self._tv = self._from_torch_rep(tv_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16))
++        if self.j_single_mod:
++            self._tj = self._from_torch_rep(tj_all.reshape(1, 1, nb * 6, HID).to(torch.bfloat16))
++        else:
++            K = tj_all.shape[1]
++            tj = torch.zeros(nb, 32, 6 * HID, dtype=torch.bfloat16)
++            tj[:, :K] = tj_all.reshape(nb, K, 6 * HID).to(torch.bfloat16)
++            self._tj = self._from_torch_rep(tj.reshape(1, 1, nb * 32, 6 * HID))
++
++    def free_step_mods(self):
++        self.free([self._tv, self._tj])
++
++    def block_mods(self, k):
++        mv = [ttnn.slice(self._tv, [0, 0, k * 6 + m, 0], [1, 1, k * 6 + m + 1, HID]) for m in range(6)]
++        if self.j_single_mod:
++            mj = [ttnn.slice(self._tj, [0, 0, k * 6 + m, 0], [1, 1, k * 6 + m + 1, HID]) for m in range(6)]
++        else:
++            t = ttnn.slice(self._tj, [0, 0, k * 32, 0], [1, 1, k * 32 + 32, 6 * HID])
++            allj = ttnn.matmul(self.j_onehot, t, dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
++            ttnn.deallocate(t)
++            L = allj.shape[-2]
++            mj = [ttnn.slice(allj, [0, 0, 0, m * HID], [1, 1, L, (m + 1) * HID]) for m in range(6)]
++            ttnn.deallocate(allj)
++        return mv, mj
++
++    def block_mods_edit_from_tj(self, tj_dev, k):
++        t = ttnn.slice(tj_dev, [0, 0, k * 32, 0], [1, 1, k * 32 + 32, 6 * HID])
++        allj = ttnn.matmul(self.j_onehot, t, dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(t)
++        L = allj.shape[-2]
++        mj = [ttnn.slice(allj, [0, 0, 0, m * HID], [1, 1, L, (m + 1) * HID]) for m in range(6)]
++        ttnn.deallocate(allj)
++        return mj
++
++    @staticmethod
++    def free(ts):
++        for t in ts:
++            ttnn.deallocate(t)
++
++    def upload_j(self, j_tensor, dtype=ttnn.bfloat16):
++        C = j_tensor.shape[-1]
++        if self.L_total_pad > j_tensor.shape[0]:
++            jp = torch.zeros(self.L_total_pad, C, dtype=j_tensor.dtype)
++            jp[: j_tensor.shape[0]] = j_tensor
++            j_tensor = jp
++        if self.shard_j:
++            return self._from_torch_shard_v(j_tensor.view(1, 1, self.L_total_pad, C), dtype=dtype)
++        return self._from_torch_rep(j_tensor.view(1, 1, self.L_total_pad, C), dtype=dtype)
++
++    def to_torch_j(self, j_dev):
++        return self._to_torch_shard_v(j_dev) if self.shard_j else self._to_torch_rep0(j_dev)
++
++    def proj_in_v(self, lat_rows):
++        if self.Nv_total_pad > lat_rows.shape[0]:
++            lp = torch.zeros(self.Nv_total_pad, lat_rows.shape[-1], dtype=torch.float32)
++            lp[: lat_rows.shape[0]] = lat_rows.float()
++            lat_rows = lp
++        x = self._from_torch_shard_v(lat_rows.view(1, 1, *lat_rows.shape).float(), dtype=ttnn.float32)
++        y = ttnn.linear(x, self.io["pin_w"], bias=self.io["pin_b"], dtype=ttnn.bfloat16, compute_kernel_config=self.ck_hi)
++        ttnn.deallocate(x)
++        return y
++
++    def head(self, xv, step_idx, mod_v):
++        av = self._from_torch_rep(mod_v[0].view(1, 1, 1, HID))
++        bv = self._from_torch_rep(mod_v[1].view(1, 1, 1, HID))
++        hv = self._rms(xv, av, bv)
++        yv = ttnn.linear(
++            hv, self.io["pout_w"][step_idx], bias=self.io["pout_b"][step_idx],
++            dtype=ttnn.float32, compute_kernel_config=self.ck_hi,
++        )
++        self.free([av, bv, hv])
++        tv = self._to_torch_shard_v(yv).reshape(-1, yv.shape[-1])[: self.Nv]
++        ttnn.deallocate(yv)
++        return tv
++
++
++class H3ImgRefiner:
++    def __init__(self, model: H3ImageTransformer):
++        self.m = model
++        W, p0 = model.W, "token_refiner."
++        wd = model.cfg.wdtype
++        bf = ttnn.bfloat16
++        self.blocks = []
++        for i in range(2):
++            p = f"{p0}refiner_blocks.{i}."
++            def qkv(p=p):
++                q = W.get(p + "attn.to_q.weight").float()
++                k = W.get(p + "attn.to_k.weight").float()
++                v = W.get(p + "attn.to_v.weight").float()
++                return torch.cat([q, k, v], 0).T.contiguous()
++            mk = model._tt
++            self.blocks.append(dict(
++                qkv=mk(f"r{i}.qkv", qkv, wd),
++                out=mk(f"r{i}.out", lambda p=p: W.get(p + "attn.to_out.0.weight").float().T.contiguous(), wd),
++                ff1=mk(f"r{i}.ff1", lambda p=p: prepare_for_fused_swiglu(
++                    W.get(p + "ff.net.0.proj.weight").float().T.contiguous(), ndev=1), wd),
++                ff2=mk(f"r{i}.ff2", lambda p=p: W.get(p + "ff.net.2.weight").float().T.contiguous(), wd),
++                n1=mk(f"r{i}.n1", lambda p=p: W.get(p + "norm1.weight").float().reshape(1, -1), bf),
++                n2=mk(f"r{i}.n2", lambda p=p: W.get(p + "norm2.weight").float().reshape(1, -1), bf),
++                qn=mk(f"r{i}.qn", lambda p=p: W.get(p + "attn.norm_q.weight").float().reshape(1, -1), bf),
++                kn=mk(f"r{i}.kn", lambda p=p: W.get(p + "attn.norm_k.weight").float().reshape(1, -1), bf),
++            ))
++        self.fn = model._tt("r.final", lambda: W.get(p0 + "final_norm.weight").float().reshape(1, -1), bf)
++
++    def __call__(self, ctx, keep_loaded=False):
++        m = self.m
++        T = ctx.shape[0]
++        Tp = _pad(T)
++        x = m._from_torch_rep(ctx.reshape(1, 1, T, HID).to(torch.bfloat16), dtype=ttnn.bfloat16)
++        cu = m._from_torch_rep(torch.tensor([0, T, Tp], dtype=torch.int32), dtype=ttnn.uint32,
++                               layout=ttnn.ROW_MAJOR_LAYOUT)
++        rcfg = ttnn.SDPAProgramConfig(compute_with_storage_grid_size=m.grid, q_chunk_size=256, k_chunk_size=256,
++                                      exp_approx_mode=False)
++        for b in self.blocks:
++            h = m._rms(x, b["n1"])
++            qkv = m._mm(h, b["qkv"])
++            ttnn.deallocate(h)
++            q, k, v = ttnn.experimental.nlp_create_qkv_heads(
++                qkv, num_heads=NH, num_kv_heads=NH, transpose_k_heads=False, memory_config=ttnn.DRAM_MEMORY_CONFIG
++            )
++            ttnn.deallocate(qkv)
++            q2, k2 = m._rms(q, b["qn"]), m._rms(k, b["kn"])
++            m.free([q, k])
++            o = ttnn.transformer.scaled_dot_product_attention(
++                q2, k2, v, is_causal=False, cu_window_seqlens=cu,
++                program_config=rcfg, compute_kernel_config=m.ck_sdpa,
++            )
++            m.free([q2, k2, v])
++            o2 = ttnn.experimental.nlp_concat_heads(o, memory_config=ttnn.DRAM_MEMORY_CONFIG)
++            ttnn.deallocate(o)
++            a = m._mm(o2, b["out"])
++            ttnn.deallocate(o2)
++            x2 = ttnn.add(x, a)
++            m.free([a, x])
++            h = m._rms(x2, b["n2"])
++            f = m._mm(h, b["ff1"], swiglu=True)
++            ttnn.deallocate(h)
++            f2 = m._mm(f, b["ff2"])
++            ttnn.deallocate(f)
++            x = ttnn.add(x2, f2)
++            m.free([f2, x2])
++        y = m._rms(x, self.fn)
++        ttnn.deallocate(x)
++        out = m._to_torch_rep0(y).reshape(-1, HID)[:T].to(torch.bfloat16)
++        m.free([y, cu])
++        if not keep_loaded:
++            for b in self.blocks:
++                m.free(list(b.values()))
++            ttnn.deallocate(self.fn)
++        return out

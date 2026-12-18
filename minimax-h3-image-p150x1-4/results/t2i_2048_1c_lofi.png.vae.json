@@ -1,0 +1,18 @@
+{
+ "out": "/opt/h3img/out/t2i_2048_1c_lofi.png",
+ "size": "2048x2048",
+ "canvas": "2048x2048",
+ "tiles": 121,
+ "cards": [
+  "0"
+ ],
+ "batch": 16,
+ "card_stats": {
+  "0": {
+   "load_s": 2.29,
+   "run_s": 3.33
+  }
+ },
+ "stitch_save_s": 0.72,
+ "total_s": 6.6
+}

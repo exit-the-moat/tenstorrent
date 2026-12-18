@@ -1,0 +1,6 @@
+model_tier,openrouter_model_id,openrouter_usd_per_img,openrouter_eur_per_img,local_power_eur_per_img,net_saving_eur_per_img,breakeven_images,payback_24_7_days,payback_1k_per_day_months,local_dp4_png_img_per_h,date_queried,notes
+Qwen-Image 2.1 Turbo (1080p),qwen/qwen-image-2.1-turbo,0.0184,0.01718,0.00019,0.01699,467000,10.3,15.6,1884,2026-12-17,"Live OpenRouter API ($4.407/1M * 4175 tok); FX 0.93362 EUR/USD; €7,936 box; €0.35/kWh @ 1.0 kW wall"
+Qwen-Image 2.1 Pro (1080p),qwen/qwen-image-2.1-pro,0.0460,0.04295,0.00071,0.04224,188000,15.8,6.3,495,2026-12-17,"Live OpenRouter API ($11.018/1M * 4175 tok); FX 0.93362 EUR/USD; €7,936 box; €0.35/kWh @ 1.0 kW wall"
+MiniMax H3 Std (2048x2048),minimax/minimax-h3-image,0.0156,0.01456,0.00017,0.01439,552000,11.0,18.4,2092,2026-12-17,"Live OpenRouter API ($3.80/1M img tok * 4096 tok); FX 0.93362 EUR/USD; €7,936 box; €0.35/kWh @ 1.0 kW wall"
+MiniMax H3 Std (16.8 MP),minimax/minimax-h3-image,0.0624,0.05826,0.00081,0.05745,138000,13.3,4.6,432,2026-12-17,"Live OpenRouter API ($3.80/1M img tok * 16428 tok); FX 0.93362 EUR/USD; €7,936 box; €0.35/kWh @ 1.0 kW wall"
+MiniMax H3 Highspeed (16.8 MP),minimax/minimax-h3-image-highspeed,0.1249,0.11661,0.00081,0.11580,69000,6.6,2.3,432,2026-12-17,"Live OpenRouter API ($7.60/1M img tok * 16428 tok); FX 0.93362 EUR/USD; €7,936 box; €0.35/kWh @ 1.0 kW wall"

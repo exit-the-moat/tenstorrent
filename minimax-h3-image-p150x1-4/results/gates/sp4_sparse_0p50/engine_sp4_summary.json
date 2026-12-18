@@ -1,0 +1,25 @@
+[
+ {
+  "bundle": "b_edit_4096",
+  "size": "4096x4096",
+  "sp": 4,
+  "trace": false,
+  "rep": 0,
+  "refiner_s": 1.231,
+  "dit_s": 10.593,
+  "s_per_step": 1.765,
+  "steps_s": [
+   1.663,
+   1.779,
+   1.785,
+   1.785,
+   1.789,
+   1.792
+  ],
+  "vae_dev_s": 1.889,
+  "stitch_s": 0.654,
+  "png_save_s": 1.123,
+  "total_no_te_s": 15.572,
+  "img_per_hour": 231.2
+ }
+]

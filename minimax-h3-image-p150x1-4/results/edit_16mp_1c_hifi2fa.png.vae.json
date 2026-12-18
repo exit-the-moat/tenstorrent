@@ -1,0 +1,18 @@
+{
+ "out": "/opt/h3img/out/edit_16mp_1c_hifi2fa.png",
+ "size": "4096x4096",
+ "canvas": "4096x4096",
+ "tiles": 441,
+ "cards": [
+  "0"
+ ],
+ "batch": 16,
+ "card_stats": {
+  "0": {
+   "load_s": 0.37,
+   "run_s": 2.73
+  }
+ },
+ "stitch_save_s": 1.74,
+ "total_s": 5.25
+}

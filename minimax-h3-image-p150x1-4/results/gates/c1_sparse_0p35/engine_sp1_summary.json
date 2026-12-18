@@ -1,0 +1,48 @@
+[
+ {
+  "bundle": "b_t2i_4736x3552",
+  "size": "4736x3552",
+  "sp": 1,
+  "trace": false,
+  "rep": 0,
+  "refiner_s": 0.229,
+  "dit_s": 24.323,
+  "s_per_step": 4.054,
+  "steps_s": [
+   3.798,
+   4.093,
+   4.107,
+   4.112,
+   4.105,
+   4.108
+  ],
+  "vae_dev_s": 2.109,
+  "stitch_s": 0.739,
+  "png_save_s": 1.263,
+  "total_no_te_s": 28.743,
+  "img_per_hour": 125.2
+ },
+ {
+  "bundle": "b_t2i_4736x3552",
+  "size": "4736x3552",
+  "sp": 1,
+  "trace": false,
+  "rep": 1,
+  "refiner_s": 0.21,
+  "dit_s": 24.385,
+  "s_per_step": 4.064,
+  "steps_s": [
+   3.818,
+   4.105,
+   4.11,
+   4.121,
+   4.112,
+   4.12
+  ],
+  "vae_dev_s": 2.088,
+  "stitch_s": 0.695,
+  "png_save_s": 0.0,
+  "total_no_te_s": 27.455,
+  "img_per_hour": 131.1
+ }
+]

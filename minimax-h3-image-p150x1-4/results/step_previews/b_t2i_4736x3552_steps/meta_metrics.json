@@ -1,0 +1,87 @@
+{
+  "bundle": "b_t2i_4736x3552",
+  "size": "4736x3552",
+  "sp": 4,
+  "refiner_s": 0.168,
+  "sigmas": [
+    1.0,
+    0.967524,
+    0.887549,
+    0.75,
+    0.532774,
+    0.232009,
+    0.0
+  ],
+  "steps": [
+    {
+      "step": 0,
+      "cum_dit_s": 0.0,
+      "sigma_next": 1.0,
+      "vae_dev_s": 2.162,
+      "stitch_s": 0.664,
+      "png": "/opt/h3img/out/step_previews/b_t2i_4736x3552_steps/step_00.png",
+      "psnr_vs_final": 7.45,
+      "ssim_vs_final": 0.1503
+    },
+    {
+      "step": 1,
+      "cum_dit_s": 1.422,
+      "sigma_next": 0.96752,
+      "vae_dev_s": 2.151,
+      "stitch_s": 0.672,
+      "png": "/opt/h3img/out/step_previews/b_t2i_4736x3552_steps/step_01.png",
+      "psnr_vs_final": 12.2,
+      "ssim_vs_final": 0.194
+    },
+    {
+      "step": 2,
+      "cum_dit_s": 2.978,
+      "sigma_next": 0.88755,
+      "vae_dev_s": 2.134,
+      "stitch_s": 0.673,
+      "png": "/opt/h3img/out/step_previews/b_t2i_4736x3552_steps/step_02.png",
+      "psnr_vs_final": 14.79,
+      "ssim_vs_final": 0.2679
+    },
+    {
+      "step": 3,
+      "cum_dit_s": 4.527,
+      "sigma_next": 0.75,
+      "vae_dev_s": 2.137,
+      "stitch_s": 0.653,
+      "png": "/opt/h3img/out/step_previews/b_t2i_4736x3552_steps/step_03.png",
+      "psnr_vs_final": 16.72,
+      "ssim_vs_final": 0.3475
+    },
+    {
+      "step": 4,
+      "cum_dit_s": 6.087,
+      "sigma_next": 0.53277,
+      "vae_dev_s": 2.142,
+      "stitch_s": 0.649,
+      "png": "/opt/h3img/out/step_previews/b_t2i_4736x3552_steps/step_04.png",
+      "psnr_vs_final": 18.27,
+      "ssim_vs_final": 0.4637
+    },
+    {
+      "step": 5,
+      "cum_dit_s": 7.646,
+      "sigma_next": 0.23201,
+      "vae_dev_s": 2.135,
+      "stitch_s": 0.678,
+      "png": "/opt/h3img/out/step_previews/b_t2i_4736x3552_steps/step_05.png",
+      "psnr_vs_final": 21.96,
+      "ssim_vs_final": 0.7503
+    },
+    {
+      "step": 6,
+      "cum_dit_s": 9.214,
+      "sigma_next": 0.0,
+      "vae_dev_s": 2.138,
+      "stitch_s": 0.651,
+      "png": "/opt/h3img/out/step_previews/b_t2i_4736x3552_steps/step_06.png",
+      "psnr_vs_final": 100.0,
+      "ssim_vs_final": 1.0
+    }
+  ]
+}

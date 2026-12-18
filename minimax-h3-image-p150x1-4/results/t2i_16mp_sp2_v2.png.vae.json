@@ -1,0 +1,23 @@
+{
+ "out": "/opt/h3img/out/t2i_16mp_sp2_v2.png",
+ "size": "4736x3552",
+ "canvas": "4736x3552",
+ "tiles": 475,
+ "cards": [
+  "0",
+  "3"
+ ],
+ "batch": 16,
+ "card_stats": {
+  "0": {
+   "load_s": 0.09,
+   "run_s": 1.67
+  },
+  "3": {
+   "load_s": 0.33,
+   "run_s": 1.92
+  }
+ },
+ "stitch_save_s": 2.05,
+ "total_s": 7.89
+}

@@ -1,0 +1,18 @@
+{
+ "out": "/opt/h3img/out/t2i_16mp_1c_v2.png",
+ "size": "4736x3552",
+ "canvas": "4736x3552",
+ "tiles": 475,
+ "cards": [
+  "0"
+ ],
+ "batch": 16,
+ "card_stats": {
+  "0": {
+   "load_s": 0.09,
+   "run_s": 2.61
+  }
+ },
+ "stitch_save_s": 1.92,
+ "total_s": 4.96
+}

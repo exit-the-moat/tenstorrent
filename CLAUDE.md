@@ -17,7 +17,11 @@ plans or names of episodes that are not out yet (Sebastian, 2026-10-31).
 | `ltx25-p150x2/` | 4 | LTX-2.5 distilled (T2V/I2V with audio) on 2 p150: `run.sh`, 12 patches on top of the Wan ones, runner, CPU reference + PCC tools, RTX reference, results, `LICENSE-LTX-2.x` |
 | `qwen38-27b-p150x4/` | 5 | Qwen 3.8 27B DFlash2 on 4 p150 (TP=4 ring): `serve.sh` (every switch), `build-lib.sh` (libtt_metal with 1,024-byte prefetcher request pages), `qwen36/` (2-card package tree + the 4-card work, patch against it), gate scripts, results |
 | `inkling2-mini-p150x1-4/` | 5 | Inkling-2-Mini port on 1 / 2 / 4 p150 (EP): `run.sh` (setups one / ep2 / ep4, on the Episode 0 tt-metal build), `port/` (model, bsfp4 + other Tensix kernels, measurement and gate scripts, CPU reference), `inputs/`, results |
-| `results/` | 0 | `drama3.csv`, `drama3-runs/` (Episode 0 run directories), `rtx-pro-6000-reference/` (the GPU comparison) |
+| `minimax-h3-p150x1-2/` | 7 | MiniMax H3 33B audio-video DiT on 1 or 2 p150 (SP=2): 7 patches on tt-metal `de59f8a658b1`, host/card prep & parallel VAE scripts, certified `.run.json` proofs |
+| `qwen4-35b-p150x1-4/` | 7 | Qwen4-35B-A3B on 1–4 p150 (TP4/DP, DFlash2, Pure `bf4` Turbo, `bf4_bf8` paged KV, 1M context, 110-core megakernel proof, OpenAI server, RTX PRO 6000 reference JSONs) |
+| `qwen-image-21-p150x1-4/` | 8 | Qwen-Image 2.1 (7.1B Full 40-step + Official Turbo 8-step + unified 1–10 ref edit) on 1–4 p150 (`1c`/`SP=2`/`SP=4`/`DP=4`): standalone Python + 110-core `ttnn.generic_op` C++ kernels, MGDs, launchers, counted JSONL/log proofs |
+| `minimax-h3-image-p150x1-4/` | 8 | MiniMax-H3-Image (50B DiT + 32B Qwen3-VL, native 16.8 MP T2I & edit) on 1–4 p150 (`1c`/`SP=2`/`SP=4`/`DP=4`): 2 patches on top of `minimax-h3-p150x1-2` (including `CCLManager` return fix), persistent warm engine, Mesh-SPMD 2D ViT VAE, 4-card `TeTP4`, certified JSON/log proofs |
+| `results/` | 0, 8 | `drama3.csv`, `drama3-runs/` (Episode 0 run directories), `rtx-pro-6000-reference/`, `ep8_openrouter_roi_2026-12-17.csv` |
 
 Weights go to Hugging Face (org https://huggingface.co/exit-the-moat), not into git. Episode 0:
 `exit-the-moat/drama-3-exit-the-moat-tenstorrent-p150` (private until release).

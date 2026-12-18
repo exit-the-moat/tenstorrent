@@ -10,6 +10,31 @@ Every number in a video comes from the code and the `results/` data in this repo
 - Hugging Face: [exit-the-moat](https://huggingface.co/exit-the-moat) (converted weights)
 - Patreon: [Exit the Moat](https://patreon.com/Exitthemoat) (support the channel)
 
+## Episode 8 in numbers: Qwen-Image 2.1 and MiniMax-H3-Image on 1–4 Tenstorrent p150a
+
+Sprinter vs. Giant on the exact same `€7,936` four-card Tenstorrent p150a ring box, 29 November – 17 December 2026:
+**Qwen-Image 2.1** (7.1B unified text-to-image & 1–10 reference editor, Full 40-step and Official Turbo 8-step:
+[`qwen-image-21-p150x1-4/`](qwen-image-21-p150x1-4)) and **MiniMax-H3-Image** (50B DiT + 32B Qwen3-VL text encoder,
+6-step distilled native 16.8-megapixel T2I & edit: [`minimax-h3-image-p150x1-4/`](minimax-h3-image-p150x1-4)). Every
+number below comes from counted runs in the two folders and live OpenRouter image pricing in
+[`results/ep8_openrouter_roi_2026-12-17.csv`](results/ep8_openrouter_roi_2026-12-17.csv).
+
+| Qwen-Image 2.1 (incl. on-card TE + lossless PNG save) | 1 × p150a | 2 × p150a (`SP=2`) | 4 × p150a (`SP=4` / `DP=4`) |
+|---|---|---|---|
+| 1080p Full (40 steps) | 27.36 s | 15.86 s | **9.94 s** (`SP=4`) · **495 img/h** (`DP=4`) |
+| 1080p Official Turbo (8 steps) | 7.06 s | 4.52 s | **2.93 s** (`SP=4`) · **1,884 img/h** (`DP=4`) |
+| 1440p (`2560×1440`) Full / Turbo | 63.37 s / 17.18 s | 38.03 s / 10.54 s | **21.45 s** / **6.25 s** (`SP=4`) |
+| Unified Multi-Ref Edit (`e1` / `c3` / `c10`, Turbo `SP=4`) | 48.53* / 18.71 / 36.99 s | 12.44* / 9.14 / 22.45 s | **10.31\*** / **6.92** / **18.33 s** (`41,149` prefix tok) |
+
+| MiniMax-H3-Image (warm DiT + Refiner + Mesh-SPMD 2D ViT VAE) | 1 × p150a | 4 × p150a (`SP=4` / `DP=4`) | Notes |
+|---|---|---|---|
+| `2048×2048` T2I (Dense `bf8`) | 5.45 s DiT · 6.46 s in-mem | **2.24 s** DiT · **3.18 s** in-mem (`3.52 s` PNG) · **2,092 img/h** PNG (`DP=4`) | `2.18 s` DiT w/ opt-in `bf4` FFN |
+| `4736×3552` 16.8 MP T2I (Dense `bf8`) | 29.20 s DiT · 32.23 s in-mem | **9.22 s** DiT · **12.40 s** in-mem (`13.65 s` PNG) · **432 img/h** PNG (`DP=4`) | **7.93 s** DiT (`11.09 s` in-mem) w/ opt-in Sparse `0.35` |
+| `4096×4096` 16.8 MP Castle Edit (Dense / Sparse `0.35`) | 35.23 s DiT | **11.33 s** / **10.38 s** DiT · **15.24 s** / **14.22 s** in-mem | Step-2 clean-jump preview: **3.69 s** DiT |
+| 4-card `TP=4` Qwen3-VL-32B Text Encoder + Full Pipeline Fit | — | **119 ms** warm (`PCC 0.999994`) · **21.4 GB / 32 GB** per card (`bf4` FFN) | 1-line `CCLManager` return fix (`patches/0002`) |
+
+Video: https://youtu.be/dlS7Ee4zTN4 · Companion Music Video: https://youtu.be/yGxUOM6HSn0 · Short: https://youtube.com/shorts/1ZSs54Ra5aE
+
 ## Episode 7 in numbers: MiniMax H3 and Qwen 4 35B on 1, 2 and 4 Tenstorrent p150a
 
 Two walls from Episode 6, 29 November – 13 December 2026: **MiniMax H3** (video + stereo audio with multi-reference
@@ -199,6 +224,8 @@ optimization.
 
 | # | Topic | Folder |
 |---|---|---|
+| 8 | Qwen-Image 2.1 vs. MiniMax-H3-Image on 4× Tenstorrent Blackhole · Sprinter vs. Giant (300 W Doppler power wall, 2.93 s 1080p Turbo SP=4, unified 10-ref edit, 16.8 MP native 50B DiT in 21.4 GB/card, Block-Sparse FA plot twist, Step-2 previews, live OpenRouter ROI) | [`qwen-image-21-p150x1-4/`](qwen-image-21-p150x1-4) · [`minimax-h3-image-p150x1-4/`](minimax-h3-image-p150x1-4) · video: [YouTube](https://youtu.be/dlS7Ee4zTN4) · MV: [YouTube](https://youtu.be/yGxUOM6HSn0) |
+| 7 | MiniMax H3 + Qwen 4 35B on Tenstorrent Blackhole · Two Walls, One Absurd Week (MiniMax H3 Ref2VA + audio on 1–2 cards; Qwen4-35B-A3B DFlash2, Pure `bf4` Turbo, 1M context, 110-core megakernel proof) | [`minimax-h3-p150x1-2/`](minimax-h3-p150x1-2) · [`qwen4-35b-p150x1-4/`](qwen4-35b-p150x1-4) · video: [YouTube](https://youtu.be/hUXQGK12asw) · MV: [YouTube](https://youtu.be/x8D63BJBwSc) |
 | 5 | Qwen vs Inkling on 1, 2 and 4 Tenstorrent p150 Blackhole cards (Qwen 3.8 27B with DFlash2 tuned for 4 cards; Inkling-2-Mini ported, prefill, speculative decoding, 1M context) | [`qwen38-27b-p150x4/`](qwen38-27b-p150x4) · [`inkling2-mini-p150x1-4/`](inkling2-mini-p150x1-4) |
 | 4 | Wan 2.2 and LTX 2.5 on 2 Tenstorrent p150 Blackhole: The Motion Picture (text-to-video, image-to-video, distilled models, video with sound) | [`wan22-a14b-p150x2/`](wan22-a14b-p150x2) · [`ltx25-p150x2/`](ltx25-p150x2) · video: [YouTube](https://youtu.be/JnCu-uGYe9A) |
 | 3 | Episode 3 · Qwen-Image-2512 on 2 Tenstorrent Blackholes: THE RENDER SPRINT (full-HD pictures on 1 and 2 p150a, four ways to split the work, the music-video prompts) | [`qwen-image-2512-p150x2/`](qwen-image-2512-p150x2) · video: [YouTube](https://youtu.be/pllVxuibc_g) |
@@ -211,5 +238,6 @@ New episodes are added here when they are published.
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE). Model weights follow their own licences (Drama 3: Fish Audio Community License,
-see [`fish-drama3-p150/`](fish-drama3-p150)). No Qwen-Image, Wan or LTX weights are in this repo; the 8-bit conversion happens in your own cache. The LTX-2.5
+see [`fish-drama3-p150/`](fish-drama3-p150); MiniMax H3 / MiniMax-H3-Image: require MiniMax authorization / licence,
+see [`minimax-h3-p150x1-2/`](minimax-h3-p150x1-2) and [`minimax-h3-image-p150x1-4/`](minimax-h3-image-p150x1-4)). No Qwen-Image, Qwen4, MiniMax, Wan or LTX weights are in this repo; the 8-bit/4-bit conversion happens in your own cache. The LTX-2.5
 package follows the LTX-2.x Community License (see [`ltx25-p150x2/`](ltx25-p150x2)).

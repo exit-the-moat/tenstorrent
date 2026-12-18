@@ -1,0 +1,71 @@
+[
+ {
+  "bundle": "b_t2i_2048",
+  "size": "2048x2048",
+  "sp": 4,
+  "trace": false,
+  "rep": 0,
+  "refiner_s": 0.184,
+  "dit_s": 2.234,
+  "s_per_step": 0.372,
+  "steps_s": [
+   0.37,
+   0.373,
+   0.371,
+   0.372,
+   0.372,
+   0.373
+  ],
+  "vae_dev_s": 0.534,
+  "stitch_s": 0.15,
+  "png_save_s": 0.341,
+  "total_no_te_s": 11.029,
+  "img_per_hour": 326.4
+ },
+ {
+  "bundle": "b_t2i_4736x3552",
+  "size": "4736x3552",
+  "sp": 4,
+  "trace": false,
+  "rep": 0,
+  "refiner_s": 0.168,
+  "dit_s": 9.235,
+  "s_per_step": 1.539,
+  "steps_s": [
+   1.422,
+   1.556,
+   1.549,
+   1.561,
+   1.559,
+   1.567
+  ],
+  "vae_dev_s": 2.139,
+  "stitch_s": 0.641,
+  "png_save_s": 1.299,
+  "total_no_te_s": 43.399,
+  "img_per_hour": 83.0
+ },
+ {
+  "bundle": "b_edit_4096",
+  "size": "4096x4096",
+  "sp": 4,
+  "trace": false,
+  "rep": 0,
+  "refiner_s": 1.226,
+  "dit_s": 11.355,
+  "s_per_step": 1.893,
+  "steps_s": [
+   1.758,
+   1.927,
+   1.907,
+   1.909,
+   1.909,
+   1.923
+  ],
+  "vae_dev_s": 1.869,
+  "stitch_s": 0.636,
+  "png_save_s": 1.125,
+  "total_no_te_s": 43.031,
+  "img_per_hour": 83.7
+ }
+]

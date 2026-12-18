@@ -1,0 +1,87 @@
+{
+  "bundle": "b_t2i_2048",
+  "size": "2048x2048",
+  "sp": 4,
+  "refiner_s": 0.184,
+  "sigmas": [
+    1.0,
+    0.967524,
+    0.887549,
+    0.75,
+    0.532774,
+    0.232009,
+    0.0
+  ],
+  "steps": [
+    {
+      "step": 0,
+      "cum_dit_s": 0.0,
+      "sigma_next": 1.0,
+      "vae_dev_s": 0.54,
+      "stitch_s": 0.17,
+      "png": "/opt/h3img/out/step_previews/b_t2i_2048_steps/step_00.png",
+      "psnr_vs_final": 7.21,
+      "ssim_vs_final": 0.1226
+    },
+    {
+      "step": 1,
+      "cum_dit_s": 0.37,
+      "sigma_next": 0.96752,
+      "vae_dev_s": 0.534,
+      "stitch_s": 0.155,
+      "png": "/opt/h3img/out/step_previews/b_t2i_2048_steps/step_01.png",
+      "psnr_vs_final": 12.0,
+      "ssim_vs_final": 0.104
+    },
+    {
+      "step": 2,
+      "cum_dit_s": 0.743,
+      "sigma_next": 0.88755,
+      "vae_dev_s": 0.534,
+      "stitch_s": 0.153,
+      "png": "/opt/h3img/out/step_previews/b_t2i_2048_steps/step_02.png",
+      "psnr_vs_final": 14.35,
+      "ssim_vs_final": 0.2047
+    },
+    {
+      "step": 3,
+      "cum_dit_s": 1.113,
+      "sigma_next": 0.75,
+      "vae_dev_s": 0.536,
+      "stitch_s": 0.151,
+      "png": "/opt/h3img/out/step_previews/b_t2i_2048_steps/step_03.png",
+      "psnr_vs_final": 16.33,
+      "ssim_vs_final": 0.3016
+    },
+    {
+      "step": 4,
+      "cum_dit_s": 1.485,
+      "sigma_next": 0.53277,
+      "vae_dev_s": 0.535,
+      "stitch_s": 0.159,
+      "png": "/opt/h3img/out/step_previews/b_t2i_2048_steps/step_04.png",
+      "psnr_vs_final": 17.94,
+      "ssim_vs_final": 0.4468
+    },
+    {
+      "step": 5,
+      "cum_dit_s": 1.857,
+      "sigma_next": 0.23201,
+      "vae_dev_s": 0.535,
+      "stitch_s": 0.156,
+      "png": "/opt/h3img/out/step_previews/b_t2i_2048_steps/step_05.png",
+      "psnr_vs_final": 21.36,
+      "ssim_vs_final": 0.7259
+    },
+    {
+      "step": 6,
+      "cum_dit_s": 2.23,
+      "sigma_next": 0.0,
+      "vae_dev_s": 0.533,
+      "stitch_s": 0.15,
+      "png": "/opt/h3img/out/step_previews/b_t2i_2048_steps/step_06.png",
+      "psnr_vs_final": 100.0,
+      "ssim_vs_final": 1.0
+    }
+  ]
+}
