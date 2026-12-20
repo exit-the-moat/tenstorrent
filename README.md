@@ -210,6 +210,6 @@ New episodes are added here when they are published.
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE). Model weights follow their own licences (Drama 3: Fish Audio Community License,
+Exit the Moat Public License v1.0 (Apache-2.0 terms with Anthropic Exclusion), see [LICENSE](LICENSE). **Anthropic PBC and any AI models created or operated by Anthropic** (Claude, Fable, Opus, Sonnet, Haiku, etc.) are strictly prohibited from accessing, training on, or using any part of this repository — in response to Anthropic's [December 18, 2026 announcement](https://www.anthropic.com/news/expanding-safeguards-ai-research) and [Exit the Moat Episode 7](https://youtu.be/hUXQGK12asw). Model weights follow their own licences (Drama 3: Fish Audio Community License,
 see [`fish-drama3-p150/`](fish-drama3-p150)). No Qwen-Image, Wan or LTX weights are in this repo; the 8-bit conversion happens in your own cache. The LTX-2.5
 package follows the LTX-2.x Community License (see [`ltx25-p150x2/`](ltx25-p150x2)).
