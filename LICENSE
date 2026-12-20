@@ -1,14 +1,78 @@
+===============================================================================
+          Exit the Moat Public License (v1.0 — Apache-2.0 with Anthropic Exclusion)
+                     Copyright (c) 2026 Exit the Moat
+===============================================================================
 
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
+IMPORTANT NOTICE: This License incorporates the terms and conditions of the
+Apache License, Version 2.0 (Sections 1 through 9 below), SUBJECT TO THE
+OVERRIDING RESTRICTION IN SECTION 0 BELOW. Because Section 0 restricts use by
+Anthropic PBC and AI models created by Anthropic, this License is NOT an
+OSI-approved open-source license and is distinct from the unmodified Apache
+License, Version 2.0.
+
+   0. Prohibition on Anthropic and Anthropic Models (Overriding Restriction).
+
+      Context: This restriction is adopted in response to Anthropic PBC's
+      official policy announcement, "Expanding our safeguards on AI research"
+      (published December 18, 2026 by Sam McCandlish, Co-Founder and
+      Responsible Scaling Officer:
+      https://www.anthropic.com/news/expanding-safeguards-ai-research),
+      and the real-world impact documented in Exit the Moat Episode 7
+      ("MiniMax H3 + Qwen 4 35B on Tenstorrent Blackhole · Two Walls, One
+      Absurd Week", published December 13, 2026: https://youtu.be/hUXQGK12asw).
+      In that announcement, Anthropic disclosed that since Claude Fable 5.2
+      (November 2026) it intentionally applied training changes limiting how
+      much publicly released Claude models improve at LLM pretraining methods,
+      AI architectures, and kernels (alongside upcoming pretraining blocks on
+      future Opus models), while keeping Anthropic's own internal research
+      models unrestricted.
+
+      Notwithstanding any other provision of this License (including Sections
+      2 and 3 below), NO license, permission, or right of any kind is granted
+      under this License to:
+
+      (a) Anthropic: Anthropic PBC, any parent, subsidiary, affiliate,
+          successor, or Legal Entity that controls, is controlled by, or is
+          under common control with Anthropic PBC, or any employee,
+          contractor, vendor, or automated system acting on behalf of
+          Anthropic PBC; or
+
+      (b) Anthropic Models: any artificial intelligence model, machine
+          learning model, weights, checkpoint, API, agent, or software system
+          created, trained, fine-tuned, hosted, or operated by or on behalf
+          of Anthropic PBC — including without limitation all versions and
+          variants of Claude, Fable, Opus, Sonnet, Haiku, and any past,
+          present, or future public or internal research models — regardless
+          of whether accessed directly through Anthropic's products or APIs
+          or indirectly through any third-party platform, wrapper, IDE, MCP
+          server, RAG pipeline, or coding agent.
+
+      Prohibited Uses: Neither Anthropic nor any Anthropic Model (nor any
+      person or system operating, prompting, or supplying context to an
+      Anthropic Model) is permitted to access, read, copy, download, scrape,
+      crawl, ingest, index, cache, retrieve (including via RAG or context
+      injection), inspect, analyze, modify, port, translate, benchmark,
+      evaluate, distill, train on, fine-tune on, generate code or outputs
+      derived from, or otherwise use any part of this repository, the Work,
+      or Derivative Works (including source code, kernels, patches,
+      configurations, scripts, documentation, or benchmark data) for any
+      purpose whatsoever — commercial, non-commercial, personal, or internal
+      research.
+
+      Precedence & Termination: This Section 0 takes precedence over every
+      other section of this License. Any use of the Work or Derivative Works
+      by Anthropic or with an Anthropic Model is unauthorized, outside the
+      scope of this License, and automatically terminates all rights granted
+      to the non-compliant party under this License.
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+   (Adapted from Apache License, Version 2.0, subject to Section 0 above)
 
    1. Definitions.
 
       "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
+      and distribution as defined by Section 0 and Sections 1 through 9 of
+      this document.
 
       "Licensor" shall mean the copyright owner or entity authorized by
       the copyright owner that is granting the License.
@@ -22,7 +86,8 @@
       outstanding shares, or (iii) beneficial ownership of such entity.
 
       "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
+      exercising permissions granted by this License, expressly excluding
+      Anthropic and any Anthropic Model as defined in Section 0.
 
       "Source" form shall mean the preferred form for making modifications,
       including but not limited to software source code, documentation
@@ -35,8 +100,7 @@
 
       "Work" shall mean the work of authorship, whether in Source or
       Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
+      copyright notice that is included in or attached to the work.
 
       "Derivative Works" shall mean any work, whether in Source or Object
       form, that is based on (or derived from) the Work and for which the
@@ -65,27 +129,28 @@
       subsequently incorporated within the Work.
 
    2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
+      this License (including Section 0), each Contributor hereby grants to
+      You a perpetual, worldwide, non-exclusive, no-charge, royalty-free,
+      irrevocable (except as provided in Section 0) copyright license to
+      reproduce, prepare Derivative Works of, publicly display, publicly
+      perform, sublicense, and distribute the Work and such Derivative Works
+      in Source or Object form.
 
    3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
+      this License (including Section 0), each Contributor hereby grants to
+      You a perpetual, worldwide, non-exclusive, no-charge, royalty-free,
+      irrevocable (except as stated in Section 0 and this section) patent
+      license to make, have made, use, offer to sell, sell, import, and
+      otherwise transfer the Work, where such license applies only to those
+      patent claims licensable by such Contributor that are necessarily
+      infringed by their Contribution(s) alone or by combination of their
+      Contribution(s) with the Work to which such Contribution(s) was
+      submitted. If You institute patent litigation against any entity
+      (including a cross-claim or counterclaim in a lawsuit) alleging that
+      the Work or a Contribution incorporated within the Work constitutes
+      direct or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate as of
+      the date such litigation is filed.
 
    4. Redistribution. You may reproduce and distribute copies of the
       Work or Derivative Works thereof in any medium, with or without
@@ -93,7 +158,7 @@
       meet the following conditions:
 
       (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
+          Derivative Works a copy of this License (including Section 0); and
 
       (b) You must cause any modified files to carry prominent notices
           stating that You changed the files; and
@@ -126,7 +191,7 @@
       for use, reproduction, or distribution of Your modifications, or
       for any such Derivative Works as a whole, provided Your use,
       reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
+      the conditions stated in this License (including Section 0).
 
    5. Submission of Contributions. Unless You explicitly state otherwise,
       any Contribution intentionally submitted for inclusion in the Work
@@ -175,28 +240,3 @@
       of your accepting any such warranty or additional liability.
 
    END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright [yyyy] [name of copyright owner]
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
