@@ -25,8 +25,8 @@ This folder holds the source code, benchmark reports, and payback simulation. Th
 - **Blackhole rig (all TT rows):** 4 × Tenstorrent Blackhole p150a (110 compute cores/card @ 1.35 GHz, 496 GB/s usable DRAM/card), firmware `19.15.0`, `tt-kmd 2.11.0`, consumer host PC (PCIe Gen3: Card 0 x16, Card 1 x2, Cards 2 & 3 x1 at `0.83 GB/s`), cabled as a `1×4` 400G Ethernet ring with 2 QSFP-DD cables (4 links) between Cards `0 + 3`.
 - **TT software:** `tt-metal` commit `3c0de7d6d` inside container `ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.20.0-de59f8a-03fa3af`.
 - **Port commits (run dates 8–14 Dec 2026):**
-  - `port/` — branch `q4/megakernel @ 99e9730` + unified serving fixes (`fc988f8`): `Direct16c` megakernel, `FastRMSNorm32`, `HC2 + RingAG4 EDM_ISO=3`, `8k`/`16k` prefill, live 4-card batched `B=4/8/16/32`, `1024`-token paged KV (`Q4_PAGED_LONG=1`, `PagedPrefixTree`), deferred auto-DRAM KV (`alloc_long_kv`), and `Q4_DF2_VER_TOPK` speculative sampling.
-  - `ctx-ladder-and-server/` — Phase-4 Turbo Prefill + 2-card `8k → 1M` `blk4_bf8` Turbo Ladder + unified OpenAI HTTP/SSE server `serve_openai_tp2.py` (`FLASH_ND=1|2|4`, `bf4`/`bf4_bf8`, `0..MAX_CTX` auto-sized DRAM KV, `tools` & `thinking`).
+  - `port/` — self-contained unified tree: branch `q4/megakernel @ 99e9730` + unified serving fixes (`fc988f8`) + all Phase-4 Turbo Prefill fused kernels (`kernels_gdn_pf/`, `kernels_hc1p/`, `kernels_hcp/`, `kernels_ple_pf/`, `kernels_sh_pf/`, `bsfp4/prefill/`, `fl_*_pf.py`, `hc_pf_1pass.py`) merged directly in.
+  - `ctx-ladder-and-server/` — Phase-4 Turbo Prefill + 2-card `8k → 1M` `blk4_bf8` Turbo Ladder + unified OpenAI HTTP/SSE server `serve_openai_tp2.py` (also mirrored into `port/` so `port/` runs standalone without manual overlay).
 - **RTX PRO 6000 Blackwell reference (10 Dec 2026):** 1 × NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB GDDR7, 600 W TDP, Driver `580.82.07`, CUDA `13.0`), SGLang Qwen4 PR #55182 (`a790f5cd`), `RadixArk/Qwen4-35B-A3B-NVFP4` + `RadixArk/Qwen4-35B-A3B-Dflash2`. Full raw JSONs in `results/`.
 
 ---
